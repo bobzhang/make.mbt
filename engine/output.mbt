@@ -33,7 +33,7 @@ pub suberror MakeExit {
 /// File location for diagnostics (floc in makeint.h).
 pub(all) struct Floc {
   filenm : String?
-  lineno : UInt64
+  mut lineno : UInt64
   offset : UInt64
 }
 

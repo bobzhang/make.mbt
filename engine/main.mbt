@@ -25,6 +25,49 @@ pub async fn reset_globals() -> Unit {
   reset_dir_globals()
   reset_function_globals()
   reset_variable_globals()
+  reset_file_globals()
+  reset_commands_globals()
+  reset_rule_globals()
+  reset_vpath_globals()
+  reset_read_globals()
+  default_file.val = Some(enter_file(".DEFAULT"))
+  suffix_file.val = Some(enter_file(".SUFFIXES"))
+  default_goal_var.val = Some(
+    define_variable(".DEFAULT_GOAL", "", OFile, false),
+  )
+}
+
+///|
+/// Initialize default GNU Make suffixes, built-in variables, and include path
+/// (mirrors main.c before read_all_makefiles).
+pub async fn init_default_database(include_dirs~ : Array[String] = []) -> Unit {
+  set_default_suffixes()
+  define_default_variables()
+  construct_include_path(include_dirs)
+}
+
+///|
+/// Finalize the file, rule, and VPATH databases after reading makefiles
+/// (mirrors main.c lines 2253-2280).
+pub async fn finalize_database() -> Unit {
+  snap_deps()
+  install_default_suffix_rules()
+  convert_to_pattern()
+  install_default_implicit_rules()
+  snap_implicit_rules()
+  build_vpath_lists()
+}
+
+///|
+/// Dump the entire Make database (variables, files, implicit rules, VPATH)
+/// as a formatted string (for debugging and unit tests).
+pub fn dump_database() -> String {
+  let sb = StringBuilder()
+  sb.write_string(format_variable_data_base())
+  sb.write_string(format_file_data_base())
+  sb.write_string(format_rule_data_base())
+  sb.write_string(format_vpath_data_base())
+  sb.to_string()
 }
 
 ///|

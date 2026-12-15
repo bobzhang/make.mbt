@@ -161,7 +161,7 @@ pub struct PatternVar {
 /// Target variable container (subset of struct file used by variable.c / expand.c).
 /// WP2's `File` embeds or delegates to `TargetVars`.
 pub(all) struct TargetVars {
-  name : String
+  mut name : String
   mut variables : VariableSetList?
   mut pat_variables : VariableSetList?
   mut pat_searched : Bool
@@ -1323,6 +1323,56 @@ pub async fn import_env_variables(env_map : Map[String, String]) -> Unit {
     let v = define_variable_global(k, val, OEnv, true, None)
     v.export_mode = VExport
   }
+}
+
+///|
+/// Format global and pattern-specific variables for dump_database() / -p.
+pub fn format_variable_data_base() -> String {
+  let sb = StringBuilder()
+  sb.write_string("\n# Variables\n")
+  let keys : Array[String] = []
+  for k, _ in global_variable_set.val.table {
+    keys.push(k)
+  }
+  keys.sort_by(alpha_compare)
+  for k in keys {
+    match global_variable_set.val.table.get(k) {
+      Some(v) => {
+        let orig = match v.origin {
+          ODefault => "default"
+          OEnv => "environment"
+          OFile => "makefile"
+          OEnvOverride => "environment under -e"
+          OCommand => "command line"
+          OOverride => "'override' directive"
+          OAutomatic => "automatic"
+          OInvalid => "invalid"
+        }
+        sb.write_string("\n# \{orig}\n")
+        let op = if v.recursive { "=" } else { ":=" }
+        sb.write_string("\{v.name} \{op} \{v.value}\n")
+      }
+      None => ()
+    }
+  }
+  if pattern_vars.val is Some(_) {
+    sb.write_string("\n# Pattern-specific Variable Values\n")
+    let mut cur = pattern_vars.val
+    while cur is Some(pv) {
+      let v = pv.variable
+      let op = if v.append {
+        "+="
+      } else if v.flavor == FSimple {
+        ":="
+      } else {
+        "="
+      }
+      let priv_str = if v.private_var { "private " } else { "" }
+      sb.write_string("\n\{pv.target}: \{priv_str}\{v.name} \{op} \{v.value}\n")
+      cur = pv.next
+    }
+  }
+  sb.to_string()
 }
 
 ///|
