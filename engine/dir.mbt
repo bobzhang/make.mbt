@@ -327,6 +327,13 @@ pub fn fnmatch_component(
 }
 
 ///|
+/// FNM_PERIOD helper: returns true if `name[ni]` is a leading '.' (at index 0,
+/// or immediately after '/' when `pathname` / FNM_PATHNAME is true).
+fn is_leading_dot(name : String, ni : Int32, pathname : Bool) -> Bool {
+  name[ni] == '.' && (ni == 0 || (pathname && name[ni - 1] == '/'))
+}
+
+///|
 /// Iterative two-pointer glob matcher with O(n * m) worst-case complexity
 /// (avoids exponential backtracking on repeated '*' wildcards).
 fn fnmatch_iter(
@@ -344,31 +351,35 @@ fn fnmatch_iter(
     if pi < plen {
       let pc = pat[pi].to_int()
       if pc == '*'.to_int() {
-        while pi < plen && pat[pi] == '*' {
-          pi += 1
-        }
-        if pi == plen {
-          if pathname {
-            for k = ni; k < nlen; k = k + 1 {
-              if name[k] == '/' {
-                return false
+        // FNM_PERIOD: '*' cannot match a leading '.' (even 0 chars).
+        if !is_leading_dot(name, ni, pathname) {
+          while pi < plen && pat[pi] == '*' {
+            pi += 1
+          }
+          if pi == plen {
+            if pathname {
+              for k = ni; k < nlen; k = k + 1 {
+                if name[k] == '/' {
+                  return false
+                }
               }
             }
+            return true
           }
-          return true
+          star_pi = pi
+          star_ni = ni
+          continue
         }
-        star_pi = pi
-        star_ni = ni
-        continue
       } else if pc == '?'.to_int() {
-        if !pathname || name[ni] != '/' {
+        if (!pathname || name[ni] != '/') && !is_leading_dot(name, ni, pathname) {
           pi += 1
           ni += 1
           continue
         }
       } else if pc == '['.to_int() {
         let nc = name[ni].to_int()
-        if !pathname || nc != '/'.to_int() {
+        if (!pathname || nc != '/'.to_int()) &&
+          !is_leading_dot(name, ni, pathname) {
           match match_bracket(pat, pi + 1, plen, nc) {
             Some((matched, next_pi)) =>
               if matched {
@@ -403,8 +414,9 @@ fn fnmatch_iter(
       }
     }
     if star_pi >= 0 {
-      // With FNM_PATHNAME, '*' cannot advance past '/'.
-      if pathname && name[star_ni] == '/' {
+      // With FNM_PATHNAME/FNM_PERIOD, '*' cannot advance past '/' or a leading '.'.
+      if (pathname && name[star_ni] == '/') ||
+        is_leading_dot(name, star_ni, pathname) {
         return false
       }
       star_ni += 1

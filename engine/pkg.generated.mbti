@@ -665,7 +665,7 @@ pub fn os_stdout_stderr_same() -> Bool
 
 pub fn os_string_to_bytes(String) -> Bytes
 
-pub async fn os_touch_file(String) -> Unit
+pub fn os_touch_file(String) -> Result[Unit, (String, String)]
 
 pub async fn os_write_file_text(String, String, append? : Bool) -> Unit
 

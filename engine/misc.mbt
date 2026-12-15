@@ -636,6 +636,9 @@ pub fn strcasecmp_ascii(s1 : String, s2 : String) -> Int32 {
 let mk_rand_state : Ref[UInt32] = { val: 0U, }
 
 ///|
+let mk_rand_salt : Ref[UInt32] = { val: 0x9E37_79B9U, }
+
+///|
 pub fn make_seed(seed : UInt32) -> Unit {
   mk_rand_state.val = seed
 }
@@ -643,8 +646,16 @@ pub fn make_seed(seed : UInt32) -> Unit {
 ///|
 pub fn make_rand() -> UInt32 {
   if mk_rand_state.val == 0U {
-    let t = (@env.now() & 0xFFFF_FFFFUL).to_uint()
-    mk_rand_state.val = if t == 0U { 1U } else { t }
+    let now = @env.now()
+    let lo = (now & 0xFFFF_FFFFUL).to_uint()
+    let hi = ((now >> 32) & 0xFFFF_FFFFUL).to_uint()
+    mk_rand_salt.val = mk_rand_salt.val + 0x9E37_79B9U
+    let mut seed = lo ^ (hi * 0x85EB_CA6BU) ^ mk_rand_salt.val
+    // SplitMix32 avalanche so adjacent timestamps produce well-separated seeds.
+    seed = (seed ^ (seed >> 16)) * 0x85EB_CA6BU
+    seed = (seed ^ (seed >> 13)) * 0xC2B2_AE35U
+    seed = seed ^ (seed >> 16)
+    mk_rand_state.val = if seed == 0U { 1U } else { seed }
   }
   let mut s = mk_rand_state.val
   s = s ^ (s << 13)

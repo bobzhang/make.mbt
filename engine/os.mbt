@@ -982,6 +982,43 @@ pub fn os_stdout_stderr_same() -> Bool {
 }
 
 ///|
+/// Monotonic counter mixed into temporary filename generation to reduce collisions
+/// across concurrent sub-makes started in the same timestamp tick.
+let tmpfile_nonce : Ref[UInt32] = { val: 0U, }
+
+///|
+/// Generate a candidate `GmXXXXXX` path in `tmpdir` by mixing `make_rand()`,
+/// `@env.now()`, logical cwd hash, monotonic nonce, and retry attempt.
+fn os_next_tmpfile_path(tmpdir : String, attempt : Int32) -> String {
+  tmpfile_nonce.val += 1U
+  let now = @env.now()
+  let now_lo = (now & 0xFFFF_FFFFUL).to_uint()
+  let now_hi = ((now >> 32) & 0xFFFF_FFFFUL).to_uint()
+  let cwd_h = jhash_string(os_get_cwd())
+  let mut x = make_rand() ^
+    now_lo ^
+    (now_hi * 0x85EB_CA6BU) ^
+    (cwd_h * 0xC2B2_AE35U) ^
+    (tmpfile_nonce.val * 0x9E37_79B9U) ^
+    (attempt.reinterpret_as_uint() * 0x27D4_EB2DU)
+  x = (x ^ (x >> 16)) * 0x85EB_CA6BU
+  x = (x ^ (x >> 13)) * 0xC2B2_AE35U
+  x = x ^ (x >> 16)
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder(capacity=tmpdir.length() + 16)
+  sb.write_string(tmpdir)
+  if tmpdir != "/" {
+    sb.write_char('/')
+  }
+  sb.write_string("Gm")
+  for k = 0; k < 6; k = k + 1 {
+    let nibble = ((x >> (k * 4)) & 0xfU).reinterpret_as_int()
+    sb.write_char(hex[nibble].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
 /// Create a unique empty temporary file in TMPDIR for output-sync capture (mode 0600).
 /// Returns Some(absolute_path) on success, or None if TMPDIR is unwritable/missing.
 pub async fn os_create_output_tmpfile() -> String? {
@@ -990,26 +1027,9 @@ pub async fn os_create_output_tmpfile() -> String? {
     None => "/tmp"
   }
   let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
-  let hex = "0123456789abcdef"
   let empty = Bytes::make(0, b'\x00')
   for attempt = 0; attempt < 64; attempt = attempt + 1 {
-    let r1 = make_rand()
-    let r2 = make_rand()
-    let sb = StringBuilder(capacity=tmpdir.length() + 16)
-    sb.write_string(tmpdir)
-    if tmpdir != "/" {
-      sb.write_char('/')
-    }
-    sb.write_string("Gm")
-    for k = 0; k < 6; k = k + 1 {
-      let nibble = if k < 4 {
-        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
-      } else {
-        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
-      }
-      sb.write_char(hex[nibble].to_int().unsafe_to_char())
-    }
-    let path = sb.to_string()
+    let path = os_next_tmpfile_path(tmpdir, attempt)
     let ok = try {
       @afs.write_binary(path, empty[:], create_mode=CreateNew, permission=0o600)
       true
@@ -1390,22 +1410,48 @@ pub fn os_ar_write_date(path : String, hdrpos : Int64) -> Result[Unit, String] {
 }
 
 ///|
-/// Touch a file on disk: create if absent, or update mtime by rewriting 1 byte.
-pub async fn os_touch_file(path : String) -> Unit {
+/// Touch a file on disk: create if absent, or update mtime by rewriting 1 byte on the
+/// open descriptor (matching GNU Make remake.c:1305-1339).
+/// Returns `Err((phase, strerror))` with phase `"open"`, `"fstat"`, `"read"`, or `"write"`.
+pub fn os_touch_file(path : String) -> Result[Unit, (String, String)] {
   let resolved = os_host_path(path)
-  let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenOrCreate)
-  let sz = {
-    errdefer f.close()
-    f.size()
+  let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenOrCreate) catch {
+    err => return Err(("open", os_error_message(err)))
+  }
+  let sz = f.size() catch {
+    err => {
+      f.close()
+      return Err(("fstat", os_error_message(err)))
+    }
   }
   if sz > 0L {
     defer f.close()
-    let b = f.read_exactly(1)
-    f.write_at(b[:], position=0L)
+    let b = f.read_exactly(1) catch {
+      err => return Err(("read", os_error_message(err)))
+    }
+    f.write_at(b[:], position=0L) catch {
+      err => return Err(("write", os_error_message(err)))
+    }
+    Ok(())
   } else {
+    // Write 1 byte on the already-open handle to bump mtime, then truncate back to 0.
+    let one = Bytes::make(1, b'x')
+    let write_err : String? = try {
+      f.write_at(one[:], position=0L)
+      None
+    } catch {
+      err => Some(os_error_message(err))
+    }
     f.close()
-    @afs.write_text(resolved, " ", create_mode=CreateOrTruncate)
-    os_open_write_empty(resolved, append=false)
+    match write_err {
+      Some(msg) => return Err(("write", msg))
+      None => ()
+    }
+    let f2 = @xfs.open(resolved, mode=ReadWrite, create_mode=TruncateExisting) catch {
+      err => return Err(("open", os_error_message(err)))
+    }
+    f2.close()
+    Ok(())
   }
 }
 
@@ -1434,26 +1480,9 @@ pub async fn os_check_tmpdir_writable() -> Bool {
     None => "/tmp"
   }
   let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
-  let hex = "0123456789abcdef"
   let empty = Bytes::make(0, b'\x00')
   for attempt = 0; attempt < 16; attempt = attempt + 1 {
-    let r1 = make_rand()
-    let r2 = make_rand()
-    let sb = StringBuilder(capacity=tmpdir.length() + 16)
-    sb.write_string(tmpdir)
-    if tmpdir != "/" {
-      sb.write_char('/')
-    }
-    sb.write_string("Gm")
-    for k = 0; k < 6; k = k + 1 {
-      let nibble = if k < 4 {
-        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
-      } else {
-        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
-      }
-      sb.write_char(hex[nibble].to_int().unsafe_to_char())
-    }
-    let path = sb.to_string()
+    let path = os_next_tmpfile_path(tmpdir, attempt)
     let ok = try {
       @afs.write_binary(path, empty[:], create_mode=CreateNew, permission=0o600)
       true
@@ -1478,25 +1507,8 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
     None => "/tmp"
   }
   let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
-  let hex = "0123456789abcdef"
   for attempt = 0; attempt < 100; attempt = attempt + 1 {
-    let r1 = make_rand()
-    let r2 = make_rand()
-    let sb = StringBuilder(capacity=tmpdir.length() + 16)
-    sb.write_string(tmpdir)
-    if tmpdir != "/" {
-      sb.write_char('/')
-    }
-    sb.write_string("Gm")
-    for k = 0; k < 6; k = k + 1 {
-      let nibble = if k < 4 {
-        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
-      } else {
-        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
-      }
-      sb.write_char(hex[nibble].to_int().unsafe_to_char())
-    }
-    let path = sb.to_string()
+    let path = os_next_tmpfile_path(tmpdir, attempt)
     let ok = try {
       @afs.write_binary(
         path,
@@ -1618,6 +1630,90 @@ fn load_tzif_zone(id : String, path : String) -> @time.Zone? {
 }
 
 ///|
+/// Parse a simple POSIX `TZ` string `STD[+-]HH[:MM[:SS]]` (or `<STD>[+-]HH[:MM[:SS]]`)
+/// into a fixed-offset `@time.Zone`. Per POSIX, positive offsets are west of UTC
+/// (e.g. `EST5` => UTC-05:00) and negative offsets are east of UTC (`UTC-2` => UTC+02:00).
+fn parse_posix_tz_zone(tz : String) -> @time.Zone? {
+  let len = tz.length()
+  if len < 4 {
+    return None
+  }
+  let mut i = 0
+  let abbrev : String = if tz[0] == '<' {
+    let close = str_index_char(tz, 1, '>'.to_int())
+    if close <= 1 {
+      return None
+    }
+    i = close + 1
+    str_slice(tz, 1, close)
+  } else {
+    while i < len && is_alpha(tz[i].to_int()) {
+      i += 1
+    }
+    if i < 3 {
+      return None
+    }
+    str_slice(tz, 0, i)
+  }
+  if i >= len {
+    return None
+  }
+  let mut west = true
+  if tz[i] == '+' {
+    west = true
+    i += 1
+  } else if tz[i] == '-' {
+    west = false
+    i += 1
+  }
+  if i >= len || !is_digit(tz[i].to_int()) {
+    return None
+  }
+  let mut hh = 0
+  let mut digits = 0
+  while i < len && is_digit(tz[i].to_int()) && digits < 2 {
+    hh = hh * 10 + (tz[i].to_int() - '0'.to_int())
+    i += 1
+    digits += 1
+  }
+  if hh > 18 {
+    return None
+  }
+  let mut mm = 0
+  let mut ss = 0
+  if i < len && tz[i] == ':' {
+    i += 1
+    let mut md = 0
+    while i < len && is_digit(tz[i].to_int()) && md < 2 {
+      mm = mm * 10 + (tz[i].to_int() - '0'.to_int())
+      i += 1
+      md += 1
+    }
+    if md == 0 || mm >= 60 {
+      return None
+    }
+    if i < len && tz[i] == ':' {
+      i += 1
+      let mut sd = 0
+      while i < len && is_digit(tz[i].to_int()) && sd < 2 {
+        ss = ss * 10 + (tz[i].to_int() - '0'.to_int())
+        i += 1
+        sd += 1
+      }
+      if sd == 0 || ss >= 60 {
+        return None
+      }
+    }
+  }
+  // Ignore any trailing DST rule only if we consumed a valid offset (e.g., EST5 or EST5:00).
+  let total_sec = hh * 3600 + mm * 60 + ss
+  let offset_sec = if west { -total_sec } else { total_sec }
+  Some(@time.fixed_zone(tz, offset_sec, abbrev~)) catch {
+    _ => None
+  }
+}
+
+///|
 fn resolve_local_zone() -> @time.Zone {
   let tz_env = os_get_env_var("TZ")
   match cached_local_zone.val {
@@ -1640,7 +1736,11 @@ fn resolve_local_zone() -> @time.Zone {
           None =>
             match load_tzif_zone(tz, "/var/db/timezone/zoneinfo/" + tz) {
               Some(z) => z
-              None => @time.utc_zone
+              None =>
+                match parse_posix_tz_zone(tz) {
+                  Some(z) => z
+                  None => @time.utc_zone
+                }
             }
         }
       }

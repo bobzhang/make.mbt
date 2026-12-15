@@ -1450,7 +1450,7 @@ async fn decode_switches(argv : Array[String], origin : VariableOrigin) -> Unit 
                             if cs.sw_type is SwStrList {
                               arr.push(val)
                             } else if cs.c == OPT_TEMP_STDIN {
-                              if stdin_offset.val > 0 {
+                              if stdin_offset.val >= 0 {
                                 fatal(
                                   None,
                                   "INTERNAL: multiple --temp-stdin options provided!",
@@ -2409,13 +2409,15 @@ async fn run_make_main_inner(
     Some(s) => s
   }
 
-  // Validate --jobserver-style (posixos.c:193-194).
-  match jobserver_style.val {
-    Some(style) =>
-      if style != "fifo" && style != "pipe" {
-        fatal(None, "unknown jobserver auth style '\{style}'")
-      }
-    None => ()
+  // Validate --jobserver-style only when parallel jobs are enabled (main.c:2191).
+  if job_slots.val != 1U {
+    match jobserver_style.val {
+      Some(style) =>
+        if style != "fifo" && style != "pipe" {
+          fatal(None, "unknown jobserver auth style '\{style}'")
+        }
+      None => ()
+    }
   }
 
   // Validate --sync-mutex (posixos.c:683-687).

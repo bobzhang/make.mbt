@@ -1776,13 +1776,13 @@ async fn touch_file(file : File) -> UpdateStatus {
   if ar_name_quick(file.name) && ar_name(file.name) {
     return if ar_touch(file.name) != 0 { UsFailed } else { UsSuccess }
   }
-  os_touch_file(file.name) catch {
-    err => {
-      perror_with_name("touch: open: ", file.name, os_error_message(err))
-      return UsFailed
+  match os_touch_file(file.name) {
+    Ok(_) => UsSuccess
+    Err((phase, msg)) => {
+      perror_with_name("touch: \{phase}: ", file.name, msg)
+      UsFailed
     }
   }
-  UsSuccess
 }
 
 ///|
