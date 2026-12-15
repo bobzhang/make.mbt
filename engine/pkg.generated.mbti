@@ -152,9 +152,21 @@ pub fn alpha_compare(String, String) -> Int32
 
 pub let always_make_flag : @ref.Ref[Bool]
 
+pub async fn ar_glob(String, String) -> Array[String]?
+
+pub async fn ar_member_date(String) -> Int64
+
+pub async fn ar_member_touch(String, String) -> (Int32, String)
+
 pub async fn ar_name(String) -> Bool
 
+pub fn ar_name_equal(String, String, Bool) -> Bool
+
 pub async fn ar_parse_name(String) -> (String, String)
+
+pub async fn ar_scan(String, (String, Bool, Int64, Int64, Int64, Int64) -> Int64) -> Int64
+
+pub async fn ar_touch(String) -> Int32
 
 pub async fn assign_variable_definition(String, Floc?) -> Variable?
 
@@ -314,7 +326,7 @@ pub async fn fatal(Floc?, String) -> Unit
 
 pub async fn fatal_error_signal(Int32) -> Unit
 
-pub fn file_exists_p(String) -> Bool
+pub async fn file_exists_p(String) -> Bool
 
 pub fn file_impossible(String) -> Unit
 
@@ -513,6 +525,8 @@ pub let num_pattern_rules : @ref.Ref[Int32]
 pub let one_shell : @ref.Ref[Bool]
 
 pub fn origin_rank(VariableOrigin) -> Int32
+
+pub fn os_ar_write_date(String, Int64) -> Result[Unit, String]
 
 pub fn os_args() -> Array[String]
 

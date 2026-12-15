@@ -1902,7 +1902,7 @@ async fn run_make_main_inner(
   init_special_variables()
   let _ = define_variable(".SHELLFLAGS", "-c", ODefault, false)
   let _ = define_variable(".LOADED", "", ODefault, false)
-  let features = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export check-symlink output-sync"
+  let features = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export check-symlink output-sync archives"
   let _ = define_variable(".FEATURES", features, ODefault, false)
 
   // Import host environment variables (main.c:1513-1572).

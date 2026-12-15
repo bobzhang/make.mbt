@@ -621,6 +621,34 @@ pub async fn os_read_stdin_bytes() -> Bytes {
 }
 
 ///|
+/// Update the 12-byte ASCII `ar_date` field of an archive member header at `hdrpos`
+/// to the archive file's current mtime (seconds), matching ar_member_touch() in arscan.c.
+pub fn os_ar_write_date(path : String, hdrpos : Int64) -> Result[Unit, String] {
+  let resolved = os_resolve_path(path)
+  try {
+    let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenExisting)
+    defer f.close()
+    let mtime_sec : Int64 = match os_stat_mtime(path) {
+      Some((sec, _)) => sec
+      None => return Err("No such file or directory")
+    }
+    let date_str = mtime_sec.to_string()
+    if date_str.length() >= 12 {
+      return Err("Invalid argument")
+    }
+    let buf : Array[Byte] = Array::make(12, b' ')
+    for i = 0; i < date_str.length(); i = i + 1 {
+      buf[i] = date_str[i].to_int().to_byte()
+    }
+    let bytes = Bytes::from_array(buf[:])
+    f.write_at(bytes[:], position=hdrpos + 16L)
+    Ok(())
+  } catch {
+    err => Err(os_error_message(err))
+  }
+}
+
+///|
 /// Touch a file on disk: create if absent, or update mtime by rewriting 1 byte.
 pub async fn os_touch_file(path : String) -> Unit {
   let resolved = os_resolve_path(path)

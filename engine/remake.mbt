@@ -1168,6 +1168,9 @@ async fn touch_file(file : File) -> UpdateStatus {
   if just_print_flag.val {
     return UsSuccess
   }
+  if ar_name(file.name) {
+    return if ar_touch(file.name) != 0 { UsFailed } else { UsSuccess }
+  }
   os_touch_file(file.name) catch {
     err => {
       perror_with_name("touch: open: ", file.name, os_error_message(err))
@@ -1244,47 +1247,89 @@ fn format_skew_seconds(from_now : Double) -> String {
 /// C: f_mtime() in remake.c
 pub async fn f_mtime(file_in : File, search : Bool) -> UInt64 {
   let mut file = file_in
-  let mut mtime = name_mtime(file.name)
+  let mut mtime : UInt64 = NONEXISTENT_MTIME
 
-  if mtime == NONEXISTENT_MTIME && search && !file.ignore_vpath {
-    let mut found_name : String? = None
-    let mut found_mtime : UInt64 = UNKNOWN_MTIME
-    match vpath_search(file.name) {
-      Some((vname, vmtime, _, _)) => {
-        found_name = Some(vname)
-        found_mtime = vmtime
+  if ar_name(file.name) {
+    let (arname, memname) = ar_parse_name(file.name)
+    let memmtime = name_mtime(memname)
+
+    let mut arfile = match lookup_file(arname) {
+      Some(af) => af
+      None => enter_file(arname)
+    }
+    mtime = f_mtime(arfile, search)
+    arfile = check_renamed(arfile)
+    if search && arfile.hname != arname {
+      let new_name = arfile.hname + "(" + memname + ")"
+      if arfile.name == arfile.hname {
+        rename_file(file, new_name)
+      } else {
+        rehash_file(file, new_name)
       }
-      None =>
-        if file.name.length() >= 2 && file.name[0] == '-' && file.name[1] == 'l' {
-          match library_search(file.name) {
-            Some((lname, lmtime)) => {
-              found_name = Some(lname)
-              found_mtime = lmtime
-            }
-            None => ()
-          }
-        }
+      file = check_renamed(file)
     }
 
-    match found_name {
-      Some(name) => {
-        if found_mtime != UNKNOWN_MTIME {
-          file.last_mtime = found_mtime
-          mtime = found_mtime
+    file.low_resolution_time = true
+
+    if mtime == NONEXISTENT_MTIME {
+      return NONEXISTENT_MTIME
+    }
+
+    let member_date = ar_member_date(file.hname)
+    if member_date == -1L ||
+      (
+        memmtime != NONEXISTENT_MTIME &&
+        file_timestamp_s(memmtime).reinterpret_as_int64() > member_date
+      ) {
+      mtime = NONEXISTENT_MTIME
+    } else {
+      mtime = file_timestamp_cons(Some(file.hname), member_date, 0)
+    }
+  } else {
+    mtime = name_mtime(file.name)
+
+    if mtime == NONEXISTENT_MTIME && search && !file.ignore_vpath {
+      let mut found_name : String? = None
+      let mut found_mtime : UInt64 = UNKNOWN_MTIME
+      match vpath_search(file.name) {
+        Some((vname, vmtime, _, _)) => {
+          found_name = Some(vname)
+          found_mtime = vmtime
         }
-        let dir_len = name.length() - file.name.length() - 1
-        if dir_len >= 0 && gpath_search(name, dir_len) {
-          rename_file(file, name)
-          file = check_renamed(file)
-          return file_mtime(file)
-        }
-        rehash_file(file, name)
-        file = check_renamed(file)
-        if mtime != OLD_MTIME && mtime != NEW_MTIME {
-          mtime = name_mtime(name)
-        }
+        None =>
+          if file.name.length() >= 2 &&
+            file.name[0] == '-' &&
+            file.name[1] == 'l' {
+            match library_search(file.name) {
+              Some((lname, lmtime)) => {
+                found_name = Some(lname)
+                found_mtime = lmtime
+              }
+              None => ()
+            }
+          }
       }
-      None => ()
+
+      match found_name {
+        Some(name) => {
+          if found_mtime != UNKNOWN_MTIME {
+            file.last_mtime = found_mtime
+            mtime = found_mtime
+          }
+          let dir_len = name.length() - file.name.length() - 1
+          if dir_len >= 0 && gpath_search(name, dir_len) {
+            rename_file(file, name)
+            file = check_renamed(file)
+            return file_mtime(file)
+          }
+          rehash_file(file, name)
+          file = check_renamed(file)
+          if mtime != OLD_MTIME && mtime != NEW_MTIME {
+            mtime = name_mtime(name)
+          }
+        }
+        None => ()
+      }
     }
   }
 

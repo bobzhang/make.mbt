@@ -123,7 +123,10 @@ fn split_dir_file(name : String) -> (String, String) {
 
 ///|
 /// C: file_exists_p() in dir.c
-pub fn file_exists_p(name : String) -> Bool {
+pub async fn file_exists_p(name : String) -> Bool {
+  if ar_name(name) {
+    return ar_member_date(name) != -1L
+  }
   let (dirname, filename) = split_dir_file(name)
   dir_file_exists_p(dirname, filename)
 }

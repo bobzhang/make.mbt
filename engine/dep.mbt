@@ -213,38 +213,6 @@ pub fn free_ns_chain(_n : Nameseq?) -> Unit {
 }
 
 ///|
-/// C: ar_name() in ar.c
-/// Return true if `name` is an archive-member reference like `lib(member)`.
-/// Raises fatal error on unsupported `lib((entry))`.
-pub async fn ar_name(name : String) -> Bool {
-  let lp = str_index_char(name, 0, '('.to_int())
-  if lp <= 0 {
-    return false
-  }
-  let end = name.length() - 1
-  if name[end] != ')' || end == lp + 1 {
-    return false
-  }
-  if name[lp + 1] == '(' && name[end - 1] == ')' {
-    fatal(None, "attempt to use unsupported feature: '\{name}'")
-  }
-  true
-}
-
-///|
-/// C: ar_parse_name() in ar.c
-/// Split `lib(member)` into `(lib, member)`.
-pub async fn ar_parse_name(name : String) -> (String, String) {
-  let lp = str_index_char(name, 0, '('.to_int())
-  if lp < 0 {
-    fatal(None, "INTERNAL: ar_parse_name: bad name '\{name}'")
-  }
-  let arname = str_slice(name, 0, lp)
-  let memname = str_slice(name, lp + 1, name.length() - 1)
-  (arname, memname)
-}
-
-///|
 /// C: tilde_expand() in read.c
 /// Expand leading ~ or ~/ using the Make variable HOME (with undefined-var
 /// warning suppressed), falling back to host environment HOME.
@@ -459,8 +427,13 @@ pub async fn parse_file_seq_deps(
     for item in nlist {
       match memname {
         Some(mn) =>
-          // Archive member globbing (ar_glob) deferred until ar.c port; keep memname as-is.
-          emit(item + "(" + mn + ")")
+          match ar_glob(item, mn) {
+            Some(found) =>
+              for fitem in found {
+                emit(fitem)
+              }
+            None => emit(item + "(" + mn + ")")
+          }
         None => emit(item)
       }
     }

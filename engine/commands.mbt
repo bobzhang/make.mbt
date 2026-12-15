@@ -357,7 +357,25 @@ pub async fn delete_target(file : File, on_behalf_of : String?) -> Unit {
     return
   }
   if ar_name(file.name) {
-    // Archive member deletion is never performed in GNU Make; warn if bogus (deferred full mtime check to ar.c).
+    let file_date = if file.last_mtime == NONEXISTENT_MTIME {
+      -1L
+    } else {
+      file_timestamp_s(file.last_mtime).reinterpret_as_int64()
+    }
+    if ar_member_date(file.name) != file_date {
+      match on_behalf_of {
+        Some(who) =>
+          error(
+            None,
+            "*** [\{who}] Archive member '\{file.name}' may be bogus; not deleted",
+          )
+        None =>
+          error(
+            None,
+            "*** Archive member '\{file.name}' may be bogus; not deleted",
+          )
+      }
+    }
     return
   }
   match os_file_kind(file.name) {
