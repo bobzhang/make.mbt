@@ -138,6 +138,9 @@ pub let print_data_base_flag : Ref[Bool] = { val: false, }
 pub let print_directory_flag : Ref[Int32] = { val: -1, } // -1 = default, 0 = no, 1 = yes
 
 ///|
+pub let has_chdir_directories : Ref[Bool] = { val: false, }
+
+///|
 pub let output_sync : Ref[Int32] = { val: OUTPUT_SYNC_NONE, }
 
 ///|
@@ -206,7 +209,7 @@ pub fn should_print_dir() -> Bool {
   if print_directory_flag.val >= 0 {
     return print_directory_flag.val != 0
   }
-  makelevel.val > 0U && !run_silent.val
+  !run_silent.val && (makelevel.val > 0U || has_chdir_directories.val)
 }
 
 ///|
@@ -320,7 +323,7 @@ pub async fn error(flocp : Floc?, msg : String) -> Unit {
 ///|
 /// C: die() in main.c (raises MakeExit so tests can catch it; run_main exits).
 pub async fn die(status : Int32) -> Unit {
-  output_close_stdio()
+  main_die_cleanup(status)
   raise MakeExit(status)
 }
 
@@ -382,6 +385,7 @@ pub fn reset_output_globals() -> Unit {
   stdio_traced.val = false
   print_data_base_flag.val = false
   print_directory_flag.val = -1
+  has_chdir_directories.val = false
   output_sync.val = OUTPUT_SYNC_NONE
   posix_pedantic.val = false
   env_overrides.val = false

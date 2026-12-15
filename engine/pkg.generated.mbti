@@ -232,6 +232,8 @@ pub async fn define_automatic_variables() -> Unit
 
 pub async fn define_default_variables() -> Unit
 
+pub async fn define_makeflags(Bool) -> Variable
+
 pub async fn define_variable(String, String, VariableOrigin, Bool) -> Variable
 
 pub async fn define_variable_for_file(String, String, VariableOrigin, Bool, File) -> Variable
@@ -392,6 +394,8 @@ pub async fn handle_function(StringBuilder, String, Int32) -> Int32?
 
 pub let handling_fatal_signal : @ref.Ref[Bool]
 
+pub let has_chdir_directories : @ref.Ref[Bool]
+
 pub let ignore_errors_flag : @ref.Ref[Bool]
 
 pub async fn import_env_variables(Map[String, String]) -> Unit
@@ -454,6 +458,8 @@ pub async fn lookup_variable_for_file(String, TargetVars?) -> Variable?
 
 pub async fn lookup_variable_in_set(String, VariableSet) -> Variable?
 
+pub async fn main_die_cleanup(Int32) -> Unit
+
 pub fn make_abspath(String) -> String?
 
 pub fn make_rand() -> UInt32
@@ -504,7 +510,11 @@ pub fn origin_rank(VariableOrigin) -> Int32
 
 pub fn os_args() -> Array[String]
 
+pub async fn os_chdir_logical(String) -> Unit
+
 pub fn os_create_dir(String) -> Unit raise
+
+pub async fn os_create_temp_stdin_file(Bytes) -> String
 
 pub fn os_error_message(Error) -> String
 
@@ -598,6 +608,8 @@ pub let posix_pedantic : @ref.Ref[Bool]
 
 pub async fn print_commands(Commands) -> Unit
 
+pub async fn print_data_base() -> Unit
+
 pub let print_data_base_flag : @ref.Ref[Bool]
 
 pub let print_directory_flag : @ref.Ref[Int32]
@@ -607,6 +619,8 @@ pub async fn print_file_data_base() -> Unit
 pub async fn print_rule_data_base() -> Unit
 
 pub async fn print_targets() -> Unit
+
+pub async fn print_version() -> Unit
 
 pub async fn print_vpath_data_base() -> Unit
 
@@ -648,6 +662,8 @@ pub async fn reset_globals() -> Unit
 
 pub fn reset_job_globals() -> Unit
 
+pub async fn reset_makeflags(VariableOrigin) -> Unit
+
 pub let reset_makeflags_hook : @ref.Ref[(async (VariableOrigin) -> Unit)?]
 
 pub fn reset_misc_globals() -> Unit
@@ -671,6 +687,8 @@ pub fn reset_vpath_globals() -> Unit
 pub fn restore_file_context(VariableSetList, Floc?, Bool) -> Unit
 
 pub async fn run_main() -> Unit
+
+pub async fn run_make_main(String, Array[String]) -> Unit
 
 pub let run_silent : @ref.Ref[Bool]
 

@@ -436,6 +436,58 @@ pub async fn os_touch_file(path : String) -> Unit {
 }
 
 ///|
+/// Logical chdir for `-C`: verifies target is an accessible directory (raising
+/// accurate OsError on ENOENT/ENOTDIR/EACCES) and updates logical cwd to its realpath.
+pub async fn os_chdir_logical(dir : String) -> Unit {
+  let resolved = os_resolve_path(dir)
+  let d = @afs.opendir(resolved)
+  d.close()
+  let canonical = @afs.realpath(resolved) catch { _ => resolved }
+  logical_cwd.val = normalize_cwd_path(canonical)
+}
+
+///|
+/// Create a unique temporary file for `-f -` stdin makefile and write content.
+pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
+  let tmpdir_raw = match os_get_env_var("TMPDIR") {
+    Some(d) => if d.length() > 0 { d } else { "/tmp" }
+    None => "/tmp"
+  }
+  let tmpdir = normalize_cwd_path(tmpdir_raw)
+  let hex = "0123456789abcdef"
+  for attempt = 0; attempt < 100; attempt = attempt + 1 {
+    let r1 = make_rand()
+    let r2 = make_rand()
+    let sb = StringBuilder(capacity=tmpdir.length() + 16)
+    sb.write_string(tmpdir)
+    if tmpdir != "/" {
+      sb.write_char('/')
+    }
+    sb.write_string("Gm")
+    for k = 0; k < 6; k = k + 1 {
+      let nibble = if k < 4 {
+        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
+      } else {
+        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
+      }
+      sb.write_char(hex[nibble].to_int().unsafe_to_char())
+    }
+    let path = sb.to_string()
+    let ok = try {
+      @afs.write_binary(path, content[:], create_mode=CreateNew)
+      true
+    } catch {
+      _ => false
+    }
+    if ok {
+      return path
+    }
+  }
+  fatal(None, "cannot store makefile from stdin to a temporary file")
+  ""
+}
+
+///|
 /// Reset OS module state (for unit tests).
 pub fn reset_os_globals() -> Unit {
   logical_cwd.val = ""
