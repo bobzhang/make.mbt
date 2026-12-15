@@ -1,0 +1,6 @@
+import {
+  "dii/make/engine",
+  "moonbitlang/core/async",
+}
+
+pkgtype(kind: "executable")
