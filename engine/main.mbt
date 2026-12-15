@@ -687,13 +687,18 @@ async fn temp_stdin_unlink() -> Unit {
 
 ///|
 /// C: die() cleanup body in main.c (called by output.mbt::die).
-pub async fn main_die_cleanup(_status : Int32) -> Unit {
+pub async fn main_die_cleanup(status : Int32) -> Unit {
   if !dying.val {
     dying.val = true
     if print_version_flag.val {
       print_version()
     }
     temp_stdin_unlink()
+    // Wait for running children to finish before removing intermediates / exiting.
+    let err = status != 0
+    while job_slots_used.val > 0U {
+      reap_children(true, err)
+    }
     remove_intermediates(0)
     if print_data_base_flag.val {
       print_data_base()
@@ -1865,6 +1870,14 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   reset_remake_globals()
   reset_main_globals()
 
+  with_job_runner(async fn() { run_make_main_inner(argv0_in, cli_args) })
+}
+
+///|
+async fn run_make_main_inner(
+  argv0_in : String,
+  cli_args : Array[String],
+) -> Unit {
   let mut argv0 = argv0_in
   program.val = if argv0.length() == 0 {
     "make"
@@ -2008,6 +2021,24 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   }
   construct_include_path(idirs)
 
+  // Validate jobserver_auth if passed from an external parent make (main.c:1827-1851).
+  // Cross-process jobserver is not supported; follow GNU's unavailable-jobserver paths.
+  if jobserver_auth.val is Some(_) {
+    if argv_slots == INVALID_JOB_SLOTS {
+      error(
+        None,
+        "warning: jobserver unavailable: using -j1 (add '+' to parent make rule)",
+      )
+      arg_job_slots.val = 1
+    } else if restarts == 0U && argv_slots != 1 {
+      error(
+        None,
+        "warning: -j\{argv_slots} forced in submake: resetting jobserver mode",
+      )
+    }
+    jobserver_auth.val = None
+  }
+
   // Define MAKE_COMMAND and MAKE (main.c:1864-1866).
   let _ = define_variable("MAKE_COMMAND", argv0, ODefault, false)
   let _ = define_variable("MAKE", "$(MAKE_COMMAND)", ODefault, true)
@@ -2138,7 +2169,8 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   }
   disable_builtins()
 
-  // Job slots: accept -j N and run serially in WP3 (do not print "not supported").
+  // Final job slots configuration (main.c:2162-2167).
+  // job_slots = 0 for unlimited (-j), 1 for serial, >1 for bounded parallelism.
   job_slots.val = if arg_job_slots.val == INVALID_JOB_SLOTS {
     1U
   } else {
@@ -2322,6 +2354,9 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
     }
 
     if do_reexec {
+      while job_slots_used.val > 0U {
+        reap_children(true, false)
+      }
       remove_intermediates(0)
       if print_data_base_flag.val {
         print_data_base()

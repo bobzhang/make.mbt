@@ -96,6 +96,30 @@ pub fn stop_output_capture() -> (String, String) {
 }
 
 ///|
+/// Write raw bytes to stdout (or decode into capture buffer during tests).
+pub async fn os_write_stdout_bytes(b : Bytes) -> Unit {
+  if b.length() == 0 {
+    return
+  }
+  match stdout_capture.val {
+    Some(sb) => sb.write_string(bytes_to_make_string(b))
+    None => @stdio.stdout.write(b[:])
+  }
+}
+
+///|
+/// Write raw bytes to stderr (or decode into capture buffer during tests).
+pub async fn os_write_stderr_bytes(b : Bytes) -> Unit {
+  if b.length() == 0 {
+    return
+  }
+  match stderr_capture.val {
+    Some(sb) => sb.write_string(bytes_to_make_string(b))
+    None => @stdio.stderr.write(b[:])
+  }
+}
+
+///|
 /// Write a string to stdout (or capture buffer during tests).
 pub async fn os_write_stdout(s : String) -> Unit {
   match stdout_capture.val {
@@ -418,6 +442,156 @@ pub async fn os_run_process_inherit(
     }
   }
   res.exit_code
+}
+
+///|
+/// Completion event for a background job process.
+pub struct SpawnedResult {
+  child_id : Int32
+  pid : Int32
+  exit_code : Int32
+  exit_sig : Int32
+  stdout_bytes : Bytes?
+  stderr_bytes : Bytes?
+}
+
+///|
+/// Spawn a child process inside a TaskGroup and push its completion onto `queue`.
+/// Returns the child's PID immediately.
+/// When `collect_output` is true, stdout and stderr are collected (or combined
+/// when `combine_stderr` is true) and attached to `SpawnedResult`.
+pub async fn os_spawn_job_process(
+  tg : @async.TaskGroup,
+  queue : @aqueue.Queue[SpawnedResult],
+  child_id : Int32,
+  prog : String,
+  args : Array[String],
+  env : Map[String, String],
+  good_stdin : Bool,
+  collect_output : Bool,
+  combine_stderr~ : Bool = false,
+  cwd? : String,
+) -> Int32 {
+  let workdir = match cwd {
+    Some(d) => os_resolve_path(d)
+    None => os_get_cwd()
+  }
+  let stdin_mode : @process.ProcessInput = if good_stdin {
+    Inherit
+  } else {
+    Empty
+  }
+  let capture_out = collect_output || stdout_capture.val is Some(_)
+  let capture_err = (collect_output && !combine_stderr) ||
+    (!collect_output && stderr_capture.val is Some(_))
+  let stdout_mode : @process.ProcessOutput = if capture_out {
+    Collect
+  } else {
+    Inherit
+  }
+  let stderr_mode : @process.ProcessOutput = if collect_output && combine_stderr {
+    DuplicateStdout
+  } else if capture_err {
+    Collect
+  } else {
+    Inherit
+  }
+  let proc = @process.spawn(
+    tg,
+    prog,
+    args[:],
+    extra_env=env,
+    inherit_env=false,
+    stdin=stdin_mode,
+    stdout=stdout_mode,
+    stderr=stderr_mode,
+    cwd=workdir,
+    accepted_exit_code=fn(_) { true },
+    no_wait=true,
+  )
+  proc.stdin.close()
+  let pid = proc.pid
+  tg.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+    let mut out_bytes : Bytes? = None
+    let mut err_bytes : Bytes? = None
+    let mut code : Int32 = 0
+    if capture_out || capture_err {
+      @async.with_task_group(async fn(rg) {
+        if capture_out {
+          rg.spawn_bg(allow_failure=true, async fn() {
+            defer proc.stdout.close()
+            out_bytes = Some(proc.stdout.read_all())
+          })
+        }
+        if capture_err {
+          rg.spawn_bg(allow_failure=true, async fn() {
+            defer proc.stderr.close()
+            err_bytes = Some(proc.stderr.read_all())
+          })
+        }
+        code = proc.wait() catch { _ => 127 }
+      })
+    } else {
+      code = proc.wait() catch { _ => 127 }
+    }
+    if !collect_output {
+      match (stdout_capture.val, out_bytes) {
+        (Some(sb), Some(b)) => sb.write_string(bytes_to_make_string(b))
+        _ => ()
+      }
+      match (stderr_capture.val, err_bytes) {
+        (Some(sb), Some(b)) => sb.write_string(bytes_to_make_string(b))
+        _ => ()
+      }
+    }
+    let (exit_code, exit_sig) = if code < 0 { (0, -code) } else { (code, 0) }
+    let _ = queue.try_put({
+      child_id,
+      pid,
+      exit_code,
+      exit_sig,
+      stdout_bytes: if collect_output {
+        out_bytes
+      } else {
+        None
+      },
+      stderr_bytes: if collect_output && !combine_stderr {
+        err_bytes
+      } else {
+        None
+      },
+    }) catch {
+      _ => false
+    }
+  })
+  pid
+}
+
+///|
+/// Read /proc/loadavg runnable process count if available (Linux).
+pub async fn os_read_proc_loadavg_running() -> UInt32? {
+  let content = @afs.read_text("/proc/loadavg") catch { _ => return None }
+  // Format: "<1m> <5m> <15m> <running>/<total> <pid>"
+  let len = content.length()
+  let mut spaces = 0
+  let mut i = 0
+  while i < len && spaces < 3 {
+    if content[i] == ' ' {
+      spaces += 1
+    }
+    i += 1
+  }
+  if spaces == 3 && i < len && is_digit(content[i].to_int()) {
+    let mut end = i
+    while end < len && is_digit(content[end].to_int()) {
+      end += 1
+    }
+    let (v, err) = make_toui(str_slice(content, i, end))
+    if err is None {
+      return Some(v)
+    }
+  }
+  None
 }
 
 ///|

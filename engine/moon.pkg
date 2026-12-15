@@ -1,14 +1,12 @@
 import {
   "moonbitlang/x/fs" @xfs,
   "moonbitlang/core/env",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
   "moonbitlang/core/async/fs" @afs,
   "moonbitlang/core/async/os_error",
   "moonbitlang/core/async/stdio",
   "moonbitlang/core/async/process",
 }
-
-import {
-  "moonbitlang/core/async",
-} for "test"
 
 max_concurrent_tests = 1

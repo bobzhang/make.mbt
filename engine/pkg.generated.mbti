@@ -2,6 +2,8 @@
 package "dii/make/engine"
 
 import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
   "moonbitlang/core/debug",
   "moonbitlang/core/ref",
   "moonbitlang/x/fs",
@@ -438,6 +440,8 @@ pub fn isdb(Int32) -> Bool
 
 pub let job_slots : @ref.Ref[UInt32]
 
+pub let job_slots_used : @ref.Ref[UInt32]
+
 pub let just_print_flag : @ref.Ref[Bool]
 
 pub let keep_going_flag : @ref.Ref[Bool]
@@ -548,6 +552,8 @@ pub async fn os_read_file_bytes(String) -> Bytes
 
 pub async fn os_read_file_text(String) -> String
 
+pub async fn os_read_proc_loadavg_running() -> UInt32?
+
 pub async fn os_read_stdin_bytes() -> Bytes
 
 pub async fn os_realpath(String) -> String?
@@ -564,6 +570,8 @@ pub async fn os_run_process_inherit(String, Array[String], Map[String, String], 
 
 pub fn os_set_cwd(String) -> Unit
 
+pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult], Int32, String, Array[String], Map[String, String], Bool, Bool, combine_stderr? : Bool, cwd? : String) -> Int32
+
 pub fn os_stat_identity(String) -> @fs.FileIdentity?
 
 pub fn os_stat_mtime(String, follow_symlink? : Bool) -> (Int64, Int32)?
@@ -574,7 +582,11 @@ pub async fn os_write_file_text(String, String, append? : Bool) -> Unit
 
 pub async fn os_write_stderr(String) -> Unit
 
+pub async fn os_write_stderr_bytes(Bytes) -> Unit
+
 pub async fn os_write_stdout(String) -> Unit
+
+pub async fn os_write_stdout_bytes(Bytes) -> Unit
 
 pub async fn output_close_stdio() -> Unit
 
@@ -637,6 +649,8 @@ pub async fn read_all_makefiles(Array[String]) -> GoalDep?
 pub let read_files : @ref.Ref[GoalDep?]
 
 pub let reading_file : @ref.Ref[Floc?]
+
+pub async fn reap_children(Bool, Bool) -> Unit
 
 pub let rebuilding_makefiles : @ref.Ref[Bool]
 
@@ -732,6 +746,8 @@ pub async fn split_prereqs(String) -> Dep?
 
 pub fn start_output_capture() -> Unit
 
+pub async fn start_waiting_jobs() -> Unit
+
 pub let starting_directory : @ref.Ref[String?]
 
 pub let stdio_traced : @ref.Ref[Bool]
@@ -813,6 +829,8 @@ pub fn warn_set_vardata(WarningData) -> Unit
 pub async fn warn_undefined(String) -> Unit
 
 pub fn warn_warned(WarningType) -> Bool
+
+pub async fn[T] with_job_runner(async () -> T) -> T
 
 // Errors
 pub suberror MakeExit {
@@ -968,6 +986,15 @@ pub(all) struct Rule {
   num : Int32
   mut terminal : Bool
   mut in_use : Bool
+}
+
+pub struct SpawnedResult {
+  child_id : Int32
+  pid : Int32
+  exit_code : Int32
+  exit_sig : Int32
+  stdout_bytes : Bytes?
+  stderr_bytes : Bytes?
 }
 
 pub(all) struct TargetVars {

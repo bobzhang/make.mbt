@@ -208,6 +208,16 @@ pub async fn show_goal_error() -> Unit {
 ///|
 /// C: update_goal_chain() in remake.c
 pub async fn update_goal_chain(goaldeps : GoalDep?) -> UpdateStatus {
+  if job_task_group.val is None {
+    with_job_runner(async fn() { update_goal_chain_inner(goaldeps) })
+  } else {
+    update_goal_chain_inner(goaldeps)
+  }
+}
+
+///|
+async fn update_goal_chain_inner(goaldeps : GoalDep?) -> UpdateStatus {
+  let mut last_cmd_count : UInt64 = 0UL
   let t = touch_flag.val
   let q = question_flag.val
   let n = just_print_flag.val
@@ -223,6 +233,12 @@ pub async fn update_goal_chain(goaldeps : GoalDep?) -> UpdateStatus {
     let mut running = false
     let mut wait = false
     let mut lastgoal : Dep? = None
+
+    start_waiting_jobs()
+
+    reap_children(last_cmd_count == command_count.val, false)
+    last_cmd_count = command_count.val
+
     let mut gu = goals
 
     while gu is Some(gu_node) {

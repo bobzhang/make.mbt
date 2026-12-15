@@ -1,30 +1,84 @@
-// Recipe execution and serial job management (port of job.c / job.h).
+// Recipe execution and parallel/serial job management (port of job.c / job.h).
 
 ///|
 /// Number of recipe commands started so far (commands_started in job.c).
 pub let commands_started : Ref[UInt32] = { val: 0U, }
 
 ///|
-/// Number of job slots (-j); WP3 executes serially regardless of value.
+/// Number of job slots (-j); 0 means unlimited, 1 means serial.
 pub let job_slots : Ref[UInt32] = { val: 1U, }
+
+///|
+/// Number of job slots currently in use (job_slots_used in job.c).
+pub let job_slots_used : Ref[UInt32] = { val: 0U, }
+
+///|
+/// Jobs started in the current second (for -l load estimation).
+let job_counter : Ref[UInt32] = { val: 0U, }
+
+///|
+let last_load_sec : Ref[Double] = { val: 0.0, }
+
+///|
+let last_load_now : Ref[UInt64] = { val: 0UL, }
+
+///|
+let good_stdin_used : Ref[Bool] = { val: false, }
+
+///|
+let waiting_printed : Ref[Bool] = { val: false, }
+
+///|
+let next_child_id : Ref[Int32] = { val: 1, }
+
+///|
+/// Chain of live running children (children in job.c).
+let children_head : Ref[Child?] = { val: None, }
+
+///|
+/// Chain of jobs waiting for load average to drop (waiting_jobs in job.c).
+let waiting_jobs : Ref[Child?] = { val: None, }
+
+///|
+/// Active async TaskGroup and completion queue for spawning background jobs.
+let job_task_group : Ref[@async.TaskGroup?] = { val: None, }
+
+///|
+let completion_queue : Ref[@aqueue.Queue[SpawnedResult]?] = { val: None, }
 
 ///|
 /// Reset job module globals.
 pub fn reset_job_globals() -> Unit {
   commands_started.val = 0U
   job_slots.val = 1U
+  job_slots_used.val = 0U
+  job_counter.val = 0U
+  last_load_sec.val = 0.0
+  last_load_now.val = 0UL
+  good_stdin_used.val = false
+  waiting_printed.val = false
+  next_child_id.val = 1
+  children_head.val = None
+  waiting_jobs.val = None
+  job_task_group.val = None
+  completion_queue.val = None
 }
 
 ///|
-/// C: struct child in job.h (simplified for serial execution in WP3).
+/// C: struct child in job.h
 priv struct Child {
+  id : Int32
+  mut next : Child?
   file : File
   mut environment : Map[String, String]?
   command_lines : Array[String]
   mut command_line : Int32
   mut command_ptr : String?
+  mut pid : Int32
   mut noerror : Bool
+  mut good_stdin : Bool
   mut recursive : Bool
+  mut jobslot : Bool
   dontcare : Bool
 }
 
@@ -693,62 +747,642 @@ async fn resolve_program_in_path(
 }
 
 ///|
-/// Execute a single argv synchronously via os_run_process_inherit.
-/// Returns (exit_code, exit_sig).
-async fn run_argv_sync(
+/// Run `body` inside an async TaskGroup wired to `job_task_group` and `completion_queue`.
+pub async fn[T] with_job_runner(body : async () -> T) -> T {
+  let prev_tg = job_task_group.val
+  let prev_q = completion_queue.val
+  let mut result : T? = None
+  @async.with_task_group(async fn(tg) {
+    let q : @aqueue.Queue[SpawnedResult] = @aqueue.Queue(kind=Unbounded)
+    job_task_group.val = Some(tg)
+    completion_queue.val = Some(q)
+    defer {
+      job_task_group.val = prev_tg
+      completion_queue.val = prev_q
+    }
+    result = Some(body())
+  })
+  result.unwrap()
+}
+
+///|
+/// Remove `target` from `children_head`.
+fn unlink_child(target : Child) -> Unit {
+  let mut prev : Child? = None
+  let mut cur = children_head.val
+  while cur is Some(c) {
+    if c.id == target.id {
+      match prev {
+        None => children_head.val = c.next
+        Some(p) => p.next = c.next
+      }
+      c.next = None
+      return
+    }
+    prev = Some(c)
+    cur = c.next
+  }
+}
+
+///|
+/// C: free_child() in job.c
+fn free_child(_child : Child) -> Unit {
+  // Memory is garbage-collected; output cleanup will hook in here for --output-sync.
+}
+
+///|
+/// C: load_too_high() in job.c
+async fn load_too_high() -> Bool {
+  if max_load_average.val < 0.0 {
+    return false
+  }
+  match os_read_proc_loadavg_running() {
+    Some(cnt) => {
+      db_print(
+        DB_JOBS,
+        "Running: system = \{cnt} / make = \{job_slots_used.val} (max requested = \{max_load_average.val})\n",
+      )
+      return cnt.to_double() > max_load_average.val
+    }
+    None => ()
+  }
+  // Fallback when /proc/loadavg is unavailable (e.g. macOS): use live jobs as
+  // a conservative lower bound on system load + Thomas Riedl's weighted counter.
+  let load = job_slots_used.val.to_double()
+  let (now_ts, _) = file_timestamp_now()
+  let now_sec = file_timestamp_s(now_ts)
+  if last_load_now.val < now_sec {
+    if now_sec > 0UL && last_load_now.val == now_sec - 1UL {
+      last_load_sec.val = 0.25 * job_counter.val.to_double()
+    } else {
+      last_load_sec.val = 0.0
+    }
+    job_counter.val = 0U
+    last_load_now.val = now_sec
+  }
+  let guess = load + 0.25 * (job_counter.val.to_double() + last_load_sec.val)
+  db_print(
+    DB_JOBS,
+    "Estimated system load = \{guess} (actual = \{load}) (max requested = \{max_load_average.val})\n",
+  )
+  guess >= max_load_average.val
+}
+
+///|
+/// Spawn a single argv asynchronously (or synchronously if no task group is active).
+/// Returns child PID (> 0), or -1 on immediate spawn failure.
+async fn spawn_argv_async(
+  child : Child,
   argv : Array[String],
   env : Map[String, String],
-) -> (Int32, Int32) {
+) -> Int32 {
   let orig_prog = argv[0]
   let exec_prog = match resolve_program_in_path(orig_prog, env) {
     Ok(p) => p
     Err(emsg) => {
       error(None, "\{orig_prog}: \{emsg}")
-      return (127, 0)
+      return -1
     }
   }
   let args : Array[String] = Array(capacity=argv.length() - 1)
   for i = 1; i < argv.length(); i = i + 1 {
     args.push(argv[i])
   }
-  let code = os_run_process_inherit(exec_prog, args, env) catch {
-    err => {
-      let emsg = os_error_message(err)
-      // POSIX execvp fallback: on ENOEXEC ("Exec format error"), run via /bin/sh.
-      if emsg == "Exec format error" {
-        let sh_argv : Array[String] = Array(capacity=argv.length())
-        sh_argv.push(exec_prog)
-        for a in args {
-          sh_argv.push(a)
-        }
-        let sh_code = os_run_process_inherit(default_shell.val, sh_argv, env) catch {
-          err2 => {
-            error(None, "\{orig_prog}: \{os_error_message(err2)}")
-            return (127, 0)
+  match (job_task_group.val, completion_queue.val) {
+    (Some(tg), Some(q)) => {
+      let pid = os_spawn_job_process(
+        tg,
+        q,
+        child.id,
+        exec_prog,
+        args,
+        env,
+        child.good_stdin,
+        false,
+      ) catch {
+        err => {
+          let emsg = os_error_message(err)
+          if emsg == "Exec format error" {
+            let sh_argv : Array[String] = Array(capacity=argv.length())
+            sh_argv.push(exec_prog)
+            for a in args {
+              sh_argv.push(a)
+            }
+            let sh_pid = os_spawn_job_process(
+              tg,
+              q,
+              child.id,
+              default_shell.val,
+              sh_argv,
+              env,
+              child.good_stdin,
+              false,
+            ) catch {
+              err2 => {
+                error(None, "\{orig_prog}: \{os_error_message(err2)}")
+                return -1
+              }
+            }
+            return sh_pid
           }
-        }
-        command_count.val += 1UL
-        if sh_code < 0 {
-          return (0, -sh_code)
-        } else {
-          return (sh_code, 0)
+          error(None, "\{orig_prog}: \{emsg}")
+          return -1
         }
       }
-      error(None, "\{orig_prog}: \{emsg}")
-      return (127, 0)
+      pid
     }
-  }
-  command_count.val += 1UL
-  if code < 0 {
-    (0, -code)
-  } else {
-    (code, 0)
+    _ => {
+      // Fallback for unit tests calling new_job without with_job_runner.
+      let q = match completion_queue.val {
+        Some(existing) => existing
+        None => {
+          let nq : @aqueue.Queue[SpawnedResult] = @aqueue.Queue(kind=Unbounded)
+          completion_queue.val = Some(nq)
+          nq
+        }
+      }
+      let code = os_run_process_inherit(exec_prog, args, env) catch {
+        err => {
+          let emsg = os_error_message(err)
+          if emsg == "Exec format error" {
+            let sh_argv : Array[String] = Array(capacity=argv.length())
+            sh_argv.push(exec_prog)
+            for a in args {
+              sh_argv.push(a)
+            }
+            let sh_code = os_run_process_inherit(
+              default_shell.val,
+              sh_argv,
+              env,
+            ) catch {
+              err2 => {
+                error(None, "\{orig_prog}: \{os_error_message(err2)}")
+                return -1
+              }
+            }
+            let (ec, es) = if sh_code < 0 {
+              (0, -sh_code)
+            } else {
+              (sh_code, 0)
+            }
+            let _ = q.try_put({
+              child_id: child.id,
+              pid: 1,
+              exit_code: ec,
+              exit_sig: es,
+              stdout_bytes: None,
+              stderr_bytes: None,
+            }) catch {
+              _ => false
+            }
+            return 1
+          }
+          error(None, "\{orig_prog}: \{emsg}")
+          return -1
+        }
+      }
+      let (ec, es) = if code < 0 { (0, -code) } else { (code, 0) }
+      let _ = q.try_put({
+        child_id: child.id,
+        pid: 1,
+        exit_code: ec,
+        exit_sig: es,
+        stdout_bytes: None,
+        stderr_bytes: None,
+      }) catch {
+        _ => false
+      }
+      1
+    }
   }
 }
 
 ///|
-/// C: new_job() in job.c (serial execution).
+/// C: start_job_command() in job.c
+async fn start_job_command(child : Child) -> Unit {
+  let cmds = child.file.cmds.unwrap()
+  let lines_flags = cmds.lines_flags.unwrap()
+
+  while true {
+    if child.command_ptr is None {
+      if job_next_command(child) {
+        continue
+      } else {
+        set_command_state(child.file, CsRunning)
+        child.file.update_status = UsSuccess
+        notice_finished_file(child.file)
+        return
+      }
+    }
+
+    let line_idx = child.command_line - 1
+    let raw_cmd = child.command_ptr.unwrap()
+    let mut flags = child.file.command_flags | lines_flags[line_idx]
+    child.noerror = (flags & COMMANDS_NOERROR) != 0
+
+    let mut p = 0
+    let rlen = raw_cmd.length()
+    while p < rlen {
+      let c = raw_cmd[p].to_int()
+      if c == '@'.to_int() {
+        flags = flags | COMMANDS_SILENT
+      } else if c == '+'.to_int() {
+        flags = flags | COMMANDS_RECURSE
+      } else if c == '-'.to_int() {
+        child.noerror = true
+      } else if !is_blank(c) {
+        break
+      }
+      p += 1
+    }
+
+    child.recursive = (flags & COMMANDS_RECURSE) != 0
+    lines_flags[line_idx] = lines_flags[line_idx] | (flags & COMMANDS_RECURSE)
+
+    let cleaned = strip_recipe_prefix_after_nl(
+      str_slice(raw_cmd, p, rlen),
+      cmds.recipe_prefix,
+    )
+
+    let (argv_opt, rest_idx) = construct_command_argv(
+      cleaned,
+      true,
+      Some(child.file),
+      lines_flags[line_idx] | child.file.command_flags,
+    )
+
+    let mut line_to_print : String = match rest_idx {
+      None => {
+        child.command_ptr = None
+        cleaned
+      }
+      Some(end_idx) => {
+        child.command_ptr = Some(
+          str_slice(cleaned, end_idx + 1, cleaned.length()),
+        )
+        str_slice(cleaned, 0, end_idx)
+      }
+    }
+
+    // In .ONESHELL mode with a Bourne-compatible shell, construct_command_argv
+    // strips interior [@+-] in place, so the echoed command reflects the stripped body.
+    if one_shell.val {
+      match argv_opt {
+        Some(a) =>
+          if a.length() > 0 && is_bourne_compatible_shell(a[0]) {
+            line_to_print = a[a.length() - 1]
+          }
+        None => ()
+      }
+    }
+
+    // -q mode: if there is a non-recursive command to execute, report UsQuestion.
+    if argv_opt is Some(_) &&
+      question_flag.val &&
+      (flags & COMMANDS_RECURSE) == 0 {
+      child.file.update_status = UsQuestion
+      notice_finished_file(child.file)
+      return
+    }
+
+    // -t mode: skip non-recursive commands.
+    let argv = if touch_flag.val && (flags & COMMANDS_RECURSE) == 0 {
+      None
+    } else {
+      argv_opt
+    }
+
+    let argv_arr = match argv {
+      None =>
+        if job_next_command(child) {
+          continue
+        } else {
+          set_command_state(child.file, CsRunning)
+          child.file.update_status = UsSuccess
+          notice_finished_file(child.file)
+          return
+        }
+      Some(a) => a
+    }
+
+    // Echo command line if appropriate.
+    if just_print_flag.val ||
+      isdb(DB_PRINT) ||
+      ((flags & COMMANDS_SILENT) == 0 && !run_silent.val) {
+      message(false, line_to_print)
+    }
+
+    commands_started.val += 1U
+
+    // Optimize empty `:` command.
+    if argv_arr.length() == 3 &&
+      is_bourne_compatible_shell(argv_arr[0]) &&
+      (argv_arr[1] == "-c" || argv_arr[1] == "-ec") &&
+      argv_arr[2] == ":" {
+      if job_next_command(child) {
+        continue
+      } else {
+        set_command_state(child.file, CsRunning)
+        child.file.update_status = UsSuccess
+        notice_finished_file(child.file)
+        return
+      }
+    }
+
+    // -n mode: skip non-recursive commands after echoing.
+    if just_print_flag.val && (flags & COMMANDS_RECURSE) == 0 {
+      if job_next_command(child) {
+        continue
+      } else {
+        set_command_state(child.file, CsRunning)
+        child.file.update_status = UsSuccess
+        notice_finished_file(child.file)
+        return
+      }
+    }
+
+    output_start()
+
+    child.good_stdin = !good_stdin_used.val
+    if child.good_stdin {
+      good_stdin_used.val = true
+    }
+
+    let env = match child.environment {
+      Some(e) => e
+      None => {
+        let e = target_environment(Some(child.file.vars), cmds.any_recurse)
+        child.environment = Some(e)
+        e
+      }
+    }
+
+    child.pid = spawn_argv_async(child, argv_arr, env)
+    if child.pid >= 0 {
+      job_counter.val += 1U
+    }
+    set_command_state(child.file, CsRunning)
+    return
+  }
+}
+
+///|
+/// C: start_waiting_job() in job.c
+async fn start_waiting_job(c : Child) -> Bool {
+  let f = c.file
+
+  if job_slots_used.val > 0U && load_too_high() {
+    set_command_state(f, CsRunning)
+    c.next = waiting_jobs.val
+    waiting_jobs.val = Some(c)
+    return false
+  }
+
+  start_job_command(c)
+
+  match f.command_state {
+    CsRunning => {
+      c.next = children_head.val
+      if c.pid > 0 {
+        db_print(
+          DB_JOBS,
+          "Putting child 0x\{c.id} (\{c.file.name}) PID \{c.pid} on the chain.\n",
+        )
+        job_slots_used.val += 1U
+        c.jobslot = true
+      }
+      children_head.val = Some(c)
+    }
+    CsNotStarted => {
+      f.update_status = UsSuccess
+      notice_finished_file(f)
+      free_child(c)
+    }
+    CsFinished => {
+      if !f.updated {
+        notice_finished_file(f)
+      }
+      free_child(c)
+    }
+    _ => ()
+  }
+  true
+}
+
+///|
+/// C: start_waiting_jobs() in job.c
+pub async fn start_waiting_jobs() -> Unit {
+  if waiting_jobs.val is None {
+    return
+  }
+  while waiting_jobs.val is Some(job) {
+    reap_children(false, false)
+    waiting_jobs.val = job.next
+    job.next = None
+    if !start_waiting_job(job) {
+      break
+    }
+  }
+}
+
+///|
+/// C: reap_children() in job.c
+pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
+  let mut block = block_in
+  while children_head.val is Some(_) {
+    // Check for any child whose spawn failed immediately (pid < 0).
+    let mut failed_spawn : Child? = None
+    let mut cur = children_head.val
+    while cur is Some(c) {
+      if c.pid < 0 {
+        failed_spawn = Some(c)
+        break
+      }
+      cur = c.next
+    }
+
+    let mut reaped_child : Child? = None
+    let mut exit_code : Int32 = 0
+    let mut exit_sig : Int32 = 0
+    let coredump = false
+
+    match failed_spawn {
+      Some(fc) => {
+        if err && block && !waiting_printed.val {
+          error(None, "*** Waiting for unfinished jobs....")
+          waiting_printed.val = true
+        }
+        reaped_child = Some(fc)
+        exit_code = 127
+        exit_sig = 0
+      }
+      None => {
+        let q = match completion_queue.val {
+          Some(q) => q
+          None => break
+        }
+        let ev_opt : SpawnedResult? = if block {
+          if err && !waiting_printed.val {
+            error(None, "*** Waiting for unfinished jobs....")
+            waiting_printed.val = true
+          }
+          let mut lc = children_head.val
+          while lc is Some(c) {
+            db_print(
+              DB_JOBS,
+              "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
+            )
+            lc = c.next
+          }
+          let ev = q.get() catch { _ => return }
+          Some(ev)
+        } else {
+          let ev = q.try_get() catch { _ => None }
+          match ev {
+            Some(e) => {
+              let mut lc = children_head.val
+              while lc is Some(c) {
+                db_print(
+                  DB_JOBS,
+                  "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
+                )
+                lc = c.next
+              }
+              Some(e)
+            }
+            None => None
+          }
+        }
+
+        match ev_opt {
+          None => break
+          Some(ev) => {
+            command_count.val += 1UL
+            let mut cc = children_head.val
+            while cc is Some(c) {
+              if c.id == ev.child_id {
+                reaped_child = Some(c)
+                break
+              }
+              cc = c.next
+            }
+            match reaped_child {
+              None => continue
+              Some(c) => {
+                exit_code = ev.exit_code
+                exit_sig = ev.exit_sig
+                if exit_sig == 0 && exit_code == 0 {
+                  db_print(
+                    DB_JOBS,
+                    "Reaping winning child 0x\{c.id} PID \{c.pid} \n",
+                  )
+                } else {
+                  db_print(
+                    DB_JOBS,
+                    "Reaping losing child 0x\{c.id} PID \{c.pid} \n",
+                  )
+                }
+                if job_counter.val > 0U {
+                  job_counter.val -= 1U
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let c = match reaped_child {
+      Some(c) => c
+      None => break
+    }
+
+    let mut child_failed : Int32 = if exit_sig == 0 && exit_code == 0 {
+      MAKE_SUCCESS
+    } else if exit_sig == 0 &&
+      exit_code == 1 &&
+      question_flag.val &&
+      c.recursive {
+      MAKE_TROUBLE
+    } else {
+      MAKE_FAILURE
+    }
+
+    if c.good_stdin {
+      good_stdin_used.val = false
+    }
+
+    let dontcare = c.dontcare
+
+    if child_failed != 0 && !c.noerror && !ignore_errors_flag.val {
+      if !dontcare && child_failed == MAKE_FAILURE {
+        child_error(c, exit_code, exit_sig, coredump, false)
+      }
+      c.file.update_status = if child_failed == MAKE_FAILURE {
+        UsFailed
+      } else {
+        UsQuestion
+      }
+      if exit_sig != 0 || delete_on_error_enabled() {
+        delete_file_targets(c.file)
+      }
+    } else {
+      if child_failed != 0 {
+        child_error(c, exit_code, exit_sig, coredump, true)
+        child_failed = 0
+      }
+
+      if job_next_command(c) {
+        if handling_fatal_signal.val {
+          c.file.update_status = UsFailed
+        } else {
+          start_job_command(c)
+          if c.file.command_state == CsRunning {
+            continue
+          }
+        }
+        if c.file.update_status != UsSuccess {
+          delete_file_targets(c.file)
+        }
+      } else {
+        c.file.update_status = UsSuccess
+      }
+    }
+
+    if !handling_fatal_signal.val && !c.file.updated {
+      notice_finished_file(c.file)
+    }
+
+    if c.pid > 0 {
+      db_print(DB_JOBS, "Removing child 0x\{c.id} PID \{c.pid} from chain.\n")
+    }
+
+    if job_slots_used.val > 0U && c.jobslot {
+      job_slots_used.val -= 1U
+    }
+
+    unlink_child(c)
+    free_child(c)
+
+    if !err &&
+      child_failed != 0 &&
+      !dontcare &&
+      !keep_going_flag.val &&
+      !handling_fatal_signal.val {
+      die(child_failed)
+    }
+
+    // Only block for one child.
+    block = false
+  }
+}
+
+///|
+/// C: new_job() in job.c
 pub async fn new_job(file : File) -> Unit {
+  start_waiting_jobs()
+  reap_children(false, false)
+
   let cmds = match file.cmds {
     Some(c) => c
     None => return
@@ -766,15 +1400,30 @@ pub async fn new_job(file : File) -> Unit {
   }
   cmds.fileinfo.offset = 0UL
 
+  let cid = next_child_id.val
+  next_child_id.val += 1
   let child : Child = {
+    id: cid,
+    next: None,
     file,
     environment: None,
     command_lines: expanded_lines,
     command_line: 0,
     command_ptr: None,
+    pid: 0,
     noerror: false,
+    good_stdin: false,
     recursive: false,
+    jobslot: false,
     dontcare: file.dontcare,
+  }
+
+  let _ = job_next_command(child)
+
+  if job_slots.val != 0U {
+    while job_slots_used.val == job_slots.val {
+      reap_children(true, false)
+    }
   }
 
   // Trace the build (--trace / --debug=why).
@@ -836,175 +1485,11 @@ pub async fn new_job(file : File) -> Unit {
     }
   }
 
-  let lines_flags = cmds.lines_flags.unwrap()
+  let _ = start_waiting_job(child)
 
-  // Execute each command line serially.
-  while job_next_command(child) {
-    let line_idx = child.command_line - 1
-    let raw_cmd = child.command_ptr.unwrap()
-    let mut flags = file.command_flags | lines_flags[line_idx]
-    child.noerror = (flags & COMMANDS_NOERROR) != 0
-
-    let mut p = 0
-    let rlen = raw_cmd.length()
-    while p < rlen {
-      let c = raw_cmd[p].to_int()
-      if c == '@'.to_int() {
-        flags = flags | COMMANDS_SILENT
-      } else if c == '+'.to_int() {
-        flags = flags | COMMANDS_RECURSE
-      } else if c == '-'.to_int() {
-        child.noerror = true
-      } else if !is_blank(c) {
-        break
-      }
-      p += 1
+  if job_slots.val == 1U || not_parallel.val {
+    while file.command_state == CsRunning {
+      reap_children(true, false)
     }
-
-    child.recursive = (flags & COMMANDS_RECURSE) != 0
-    lines_flags[line_idx] = lines_flags[line_idx] | (flags & COMMANDS_RECURSE)
-
-    let cleaned = strip_recipe_prefix_after_nl(
-      str_slice(raw_cmd, p, rlen),
-      cmds.recipe_prefix,
-    )
-
-    let (argv_opt, rest_idx) = construct_command_argv(
-      cleaned,
-      true,
-      Some(file),
-      lines_flags[line_idx] | file.command_flags,
-    )
-
-    let mut line_to_print : String = match rest_idx {
-      None => {
-        child.command_ptr = None
-        cleaned
-      }
-      Some(end_idx) => {
-        child.command_ptr = Some(
-          str_slice(cleaned, end_idx + 1, cleaned.length()),
-        )
-        str_slice(cleaned, 0, end_idx)
-      }
-    }
-
-    // In .ONESHELL mode with a Bourne-compatible shell, construct_command_argv
-    // strips interior [@+-] in place, so the echoed command reflects the stripped body.
-    if one_shell.val {
-      match argv_opt {
-        Some(a) =>
-          if a.length() > 0 && is_bourne_compatible_shell(a[0]) {
-            line_to_print = a[a.length() - 1]
-          }
-        None => ()
-      }
-    }
-
-    // -q mode: if there is a non-recursive command to execute, report UsQuestion.
-    if argv_opt is Some(_) &&
-      question_flag.val &&
-      (flags & COMMANDS_RECURSE) == 0 {
-      file.update_status = UsQuestion
-      notice_finished_file(file)
-      return
-    }
-
-    // -t mode: skip non-recursive commands.
-    let argv = if touch_flag.val && (flags & COMMANDS_RECURSE) == 0 {
-      None
-    } else {
-      argv_opt
-    }
-
-    let argv_arr = match argv {
-      None => continue
-      Some(a) => a
-    }
-
-    // Echo command line if appropriate.
-    if just_print_flag.val ||
-      isdb(DB_PRINT) ||
-      ((flags & COMMANDS_SILENT) == 0 && !run_silent.val) {
-      message(false, line_to_print)
-    }
-
-    commands_started.val += 1U
-
-    // Optimize empty `:` command.
-    if argv_arr.length() == 3 &&
-      is_bourne_compatible_shell(argv_arr[0]) &&
-      (argv_arr[1] == "-c" || argv_arr[1] == "-ec") &&
-      argv_arr[2] == ":" {
-      continue
-    }
-
-    // -n mode: skip non-recursive commands after echoing.
-    if just_print_flag.val && (flags & COMMANDS_RECURSE) == 0 {
-      continue
-    }
-
-    output_start()
-
-    let env = match child.environment {
-      Some(e) => e
-      None => {
-        let e = target_environment(Some(file.vars), cmds.any_recurse)
-        child.environment = Some(e)
-        e
-      }
-    }
-
-    set_command_state(file, CsRunning)
-    db_print(DB_JOBS, "Putting child 0x1 (\{file.name}) PID 1 on the chain.\n")
-    db_print(DB_JOBS, "Live child 0x1 (\{file.name}) PID 1 \n")
-    let (exit_code, exit_sig) = run_argv_sync(argv_arr, env)
-    if exit_sig == 0 && exit_code == 0 {
-      db_print(DB_JOBS, "Reaping winning child 0x1 PID 1 \n")
-    } else {
-      db_print(DB_JOBS, "Reaping losing child 0x1 PID 1 \n")
-    }
-    db_print(DB_JOBS, "Removing child 0x1 PID 1 from chain.\n")
-
-    let child_failed : Int32 = if exit_sig == 0 && exit_code == 0 {
-      MAKE_SUCCESS
-    } else if exit_sig == 0 &&
-      exit_code == 1 &&
-      question_flag.val &&
-      child.recursive {
-      MAKE_TROUBLE
-    } else {
-      MAKE_FAILURE
-    }
-
-    if child_failed != 0 && !child.noerror && !ignore_errors_flag.val {
-      if !child.dontcare && child_failed == MAKE_FAILURE {
-        child_error(child, exit_code, exit_sig, false, false)
-      }
-      file.update_status = if child_failed == MAKE_FAILURE {
-        UsFailed
-      } else {
-        UsQuestion
-      }
-      if exit_sig != 0 || delete_on_error_enabled() {
-        delete_file_targets(file)
-      }
-      if !handling_fatal_signal.val {
-        notice_finished_file(file)
-      }
-      if !child.dontcare && !keep_going_flag.val && !handling_fatal_signal.val {
-        die(child_failed)
-      }
-      return
-    } else if child_failed != 0 {
-      child_error(child, exit_code, exit_sig, false, true)
-    }
-  }
-
-  // All commands finished without unignored error.
-  set_command_state(file, CsRunning)
-  file.update_status = UsSuccess
-  if !handling_fatal_signal.val {
-    notice_finished_file(file)
   }
 }
