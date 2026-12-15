@@ -75,6 +75,7 @@ priv struct Child {
   mut command_line : Int32
   mut command_ptr : String?
   mut pid : Int32
+  mut proc_handle : JobProcessHandle?
   mut noerror : Bool
   mut good_stdin : Bool
   mut deleted : Bool
@@ -899,9 +900,13 @@ async fn spawn_argv_async(
     args.push(argv[i])
   }
   let collect_out = child.output.syncout && child.output.initialized
+  let out_file = if collect_out { child.output.out_path } else { None }
+  let err_file = if collect_out { child.output.err_path } else { None }
+  let combine_stderr = collect_out && child.output.combined
+  child.proc_handle = None
   match (job_task_group.val, completion_queue.val) {
     (Some(tg), Some(q)) => {
-      let pid = os_spawn_job_process(
+      let (pid, handle) = os_spawn_job_process(
         tg,
         q,
         child.id,
@@ -910,6 +915,9 @@ async fn spawn_argv_async(
         env,
         child.good_stdin,
         collect_out,
+        out_file~,
+        err_file~,
+        combine_stderr~,
       ) catch {
         err => {
           let emsg = os_error_message(err)
@@ -919,7 +927,7 @@ async fn spawn_argv_async(
             for a in args {
               sh_argv.push(a)
             }
-            let sh_pid = os_spawn_job_process(
+            let (sh_pid, sh_handle) = os_spawn_job_process(
               tg,
               q,
               child.id,
@@ -928,18 +936,23 @@ async fn spawn_argv_async(
               env,
               child.good_stdin,
               collect_out,
+              out_file~,
+              err_file~,
+              combine_stderr~,
             ) catch {
               err2 => {
                 error(None, "\{orig_prog}: \{os_error_message(err2)}")
                 return -1
               }
             }
+            child.proc_handle = Some(sh_handle)
             return sh_pid
           }
           error(None, "\{orig_prog}: \{emsg}")
           return -1
         }
       }
+      child.proc_handle = Some(handle)
       pid
     }
     _ => {
@@ -1431,7 +1444,7 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
       }
     }
 
-    output_dump(c.output)
+    output_close(c.output)
 
     if !handling_fatal_signal.val && !c.file.updated {
       notice_finished_file(c.file)
@@ -1473,13 +1486,29 @@ async fn delete_child_targets(child : Child) -> Unit {
 
 ///|
 /// Clean up live children on fatal signal (SIGTERM/SIGINT/SIGHUP) when cancelled.
-pub async fn fatal_signal_cleanup_children(sig : Int32) -> Unit {
+/// MoonBit's async runtime does not expose which signal triggered global cancellation,
+/// so we inspect each child's actual exit status via `try_exit_status()` (reporting the
+/// real signal such as `Interrupt`, `Terminated`, `Hangup` when available) and fall back
+/// to SIGTERM (15, the signal sent by `@process.graceful_cancel`) otherwise.
+pub async fn fatal_signal_cleanup_children() -> Unit {
   let mut cur = children_head.val
   while cur is Some(c) {
-    if !c.dontcare {
-      child_error(c, 0, sig, false, false)
+    if !c.dontcare && c.pid > 0 {
+      let raw_status = match c.proc_handle {
+        Some(h) => h.try_exit_status()
+        None => None
+      }
+      match raw_status {
+        Some(code) =>
+          if code < 0 {
+            child_error(c, 0, -code, false, false)
+          } else if code > 0 {
+            child_error(c, code, 0, false, false)
+          }
+        None => child_error(c, 0, 15, false, false)
+      }
     }
-    output_dump(c.output)
+    output_close(c.output)
     delete_child_targets(c)
     cur = c.next
   }
@@ -1514,6 +1543,7 @@ pub async fn new_job(file : File) -> Unit {
     command_line: 0,
     command_ptr: None,
     pid: 0,
+    proc_handle: None,
     noerror: false,
     good_stdin: false,
     deleted: false,

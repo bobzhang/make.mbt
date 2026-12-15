@@ -323,9 +323,7 @@ pub async fn f_mtime(File, Bool) -> UInt64
 
 pub async fn fatal(Floc?, String) -> Unit
 
-pub async fn fatal_error_signal(Int32) -> Unit
-
-pub async fn fatal_signal_cleanup_children(Int32) -> Unit
+pub async fn fatal_signal_cleanup_children() -> Unit
 
 pub async fn file_exists_p(String) -> Bool
 
@@ -535,6 +533,8 @@ pub let one_shell : @ref.Ref[Bool]
 
 pub fn origin_rank(VariableOrigin) -> Int32
 
+pub async fn os_append_file_bytes(String, Bytes) -> Unit
+
 pub fn os_ar_write_date(String, Int64) -> Result[Unit, String]
 
 pub fn os_args() -> Array[String]
@@ -550,6 +550,8 @@ pub async fn os_chdir_logical(String) -> Unit
 pub async fn os_check_tmpdir_writable() -> Bool
 
 pub fn os_create_dir(String) -> Unit raise
+
+pub async fn os_create_output_tmpfile() -> String?
 
 pub async fn os_create_temp_stdin_file(Bytes) -> String
 
@@ -615,13 +617,15 @@ pub async fn os_run_process_inherit(String, Array[String], Map[String, String], 
 
 pub fn os_set_cwd(String) -> Unit
 
-pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult], Int32, String, Array[String], Map[String, String], Bool, Bool, combine_stderr? : Bool, cwd? : String) -> Int32
+pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult], Int32, String, Array[String], Map[String, String], Bool, Bool, out_file? : String?, err_file? : String?, combine_stderr? : Bool, cwd? : String) -> (Int32, JobProcessHandle)
 
 pub fn os_stat_identity(String) -> @moonbitlang/x/fs.FileIdentity?
 
 pub fn os_stat_mtime(String, follow_symlink? : Bool) -> (Int64, Int32)?
 
 pub async fn os_stat_mtime_result(String, follow_symlink? : Bool) -> Result[(Int64, Int32)?, String]
+
+pub fn os_stdout_stderr_same() -> Bool
 
 pub fn os_string_to_bytes(String) -> Bytes
 
@@ -637,9 +641,9 @@ pub async fn os_write_stdout(String) -> Unit
 
 pub async fn os_write_stdout_bytes(Bytes) -> Unit
 
-pub fn output_append_bytes(Output, Bool, Bytes) -> Unit
+pub async fn output_append_bytes(Output, Bool, Bytes) -> Unit
 
-pub fn output_append_string(Output, Bool, String) -> Unit
+pub async fn output_append_string(Output, Bool, String) -> Unit
 
 pub async fn output_close(Output) -> Unit
 
@@ -1016,6 +1020,11 @@ pub(all) struct GoalDep {
 }
 pub fn GoalDep::new(name? : String) -> Self
 
+pub struct JobProcessHandle {
+  // private fields
+}
+pub fn JobProcessHandle::try_exit_status(Self) -> Int32?
+
 pub(all) struct Nameseq {
   mut next : Nameseq?
   mut name : String
@@ -1030,6 +1039,9 @@ pub fn OpenReadFile::close(Self) -> Unit
 pub struct Output {
   mut syncout : Bool
   mut initialized : Bool
+  mut out_path : String?
+  mut err_path : String?
+  mut combined : Bool
   // private fields
 }
 pub fn Output::new() -> Self

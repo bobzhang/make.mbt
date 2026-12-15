@@ -1948,7 +1948,7 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
     @async.protect_from_cancel(async fn() {
       handling_fatal_signal.val = true
       temp_stdin_unlink()
-      fatal_signal_cleanup_children(15)
+      fatal_signal_cleanup_children()
       remove_intermediates(1)
       match output_context.val {
         Some(ctx) => {

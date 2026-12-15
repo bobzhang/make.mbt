@@ -456,14 +456,6 @@ pub async fn execute_file_commands(file : File) -> Unit {
 }
 
 ///|
-/// C: fatal_error_signal() in commands.c
-pub async fn fatal_error_signal(sig : Int32) -> Unit {
-  handling_fatal_signal.val = true
-  remove_intermediates(sig)
-  die(MAKE_FAILURE)
-}
-
-///|
 /// Format commands block matching print_commands() in commands.c.
 pub fn format_commands(cmds : Commands) -> String {
   let sb = StringBuilder()

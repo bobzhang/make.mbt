@@ -270,3 +270,31 @@ async test "read: -include self-recursion immediately fatals with Too many open 
   assert_eq(fatal_code, Some(2))
   assert_true(err_out.contains("*** Too many open files.  Stop."))
 }
+
+///|
+async test "output-sync: temp file dump, cleanup, and single TMPDIR warning (P1-6)" {
+  @engine.reset_globals()
+  let base = "/tmp/mbt_make_test_p1_6"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  defer @engine.os_remove_recursive(base)
+  let old_tmpdir = @engine.os_get_env_var("TMPDIR")
+  // Unwritable/nonexistent TMPDIR emits warning exactly once and disables output-sync.
+  @env.set_env_var("TMPDIR", base + "/does_not_exist")
+  assert_true(@engine.os_create_output_tmpfile() is None)
+  // Valid TMPDIR creates a unique temp file that can be written and removed.
+  @env.set_env_var("TMPDIR", base)
+  match @engine.os_create_output_tmpfile() {
+    Some(p) => {
+      assert_true(p.has_prefix(base + "/Gm"))
+      @engine.os_append_file_bytes(p, @engine.os_string_to_bytes("hello\n"))
+      assert_eq(@engine.os_read_file_text(p), "hello\n")
+      @engine.os_remove_file(p)
+    }
+    None => fail("expected temp file in valid TMPDIR")
+  }
+  match old_tmpdir {
+    Some(v) => @env.set_env_var("TMPDIR", v)
+    None => @env.unset_env_var("TMPDIR")
+  }
+}

@@ -220,10 +220,13 @@ priv enum OutputChunk {
 }
 
 ///|
-/// C: struct output in output.h (output-sync buffer).
+/// C: struct output in output.h (output-sync temp files + test-mode buffer).
 pub struct Output {
   mut syncout : Bool
   mut initialized : Bool
+  mut out_path : String?
+  mut err_path : String?
+  mut combined : Bool
   priv chunks : Array[OutputChunk]
 }
 
@@ -232,6 +235,9 @@ pub fn Output::new() -> Output {
   {
     syncout: output_sync.val != OUTPUT_SYNC_NONE,
     initialized: false,
+    out_path: None,
+    err_path: None,
+    combined: false,
     chunks: [],
   }
 }
@@ -240,6 +246,9 @@ pub fn Output::new() -> Output {
 /// C: output_init() in output.c
 pub fn output_init(out : Output) -> Unit {
   out.chunks.clear()
+  out.out_path = None
+  out.err_path = None
+  out.combined = false
   out.initialized = false
   out.syncout = output_sync.val != OUTPUT_SYNC_NONE
 }
@@ -250,7 +259,14 @@ pub let output_context : Ref[Output?] = { val: None, }
 
 ///|
 /// C: make_sync global in main.c
-pub let make_sync : Output = { syncout: false, initialized: false, chunks: [], }
+pub let make_sync : Output = {
+  syncout: false,
+  initialized: false,
+  out_path: None,
+  err_path: None,
+  combined: false,
+  chunks: [],
+}
 
 ///|
 let in_setup_tmpfile : Ref[Bool] = { val: false, }
@@ -266,16 +282,42 @@ pub fn output_unset() -> Unit {
 }
 
 ///|
-pub fn output_append_bytes(out : Output, is_err : Bool, b : Bytes) -> Unit {
-  if b.length() > 0 {
-    out.chunks.push(Bin(is_err, b))
+pub async fn output_append_bytes(
+  out : Output,
+  is_err : Bool,
+  b : Bytes,
+) -> Unit {
+  if b.length() == 0 {
+    return
+  }
+  let target_path = if is_err { out.err_path } else { out.out_path }
+  match target_path {
+    Some(p) =>
+      os_append_file_bytes(p, b) catch {
+        _ => out.chunks.push(Bin(is_err, b))
+      }
+    None => out.chunks.push(Bin(is_err, b))
   }
 }
 
 ///|
-pub fn output_append_string(out : Output, is_err : Bool, s : String) -> Unit {
-  if s.length() > 0 {
-    out.chunks.push(Str(is_err, s))
+pub async fn output_append_string(
+  out : Output,
+  is_err : Bool,
+  s : String,
+) -> Unit {
+  if s.length() == 0 {
+    return
+  }
+  let target_path = if is_err { out.err_path } else { out.out_path }
+  match target_path {
+    Some(p) => {
+      let b = os_string_to_bytes(s)
+      os_append_file_bytes(p, b) catch {
+        _ => out.chunks.push(Str(is_err, s))
+      }
+    }
+    None => out.chunks.push(Str(is_err, s))
   }
 }
 
@@ -314,26 +356,121 @@ pub async fn log_working_directory(entering : Bool) -> Bool {
 }
 
 ///|
-/// C: setup_tmpfile() in output.c (validates TMPDIR writability for SV 63333).
+/// C: setup_tmpfile() in output.c
+/// Allocates temp file(s) in TMPDIR (sharing one file when stdout & stderr are the same stream).
+/// On failure, emits GNU's warning once and disables output-sync before closing `out`.
 async fn setup_tmpfile(out : Output) -> Unit {
   if in_setup_tmpfile.val {
     return
   }
   in_setup_tmpfile.val = true
-  if stdout_capture.val is Some(_) || os_check_tmpdir_writable() {
+  if stdout_capture.val is Some(_) {
     out.initialized = true
     in_setup_tmpfile.val = false
     return
   }
+  match os_create_output_tmpfile() {
+    Some(op) => {
+      let combined = os_stdout_stderr_same()
+      if combined {
+        out.out_path = Some(op)
+        out.err_path = Some(op)
+        out.combined = true
+        out.initialized = true
+        in_setup_tmpfile.val = false
+        return
+      }
+      match os_create_output_tmpfile() {
+        Some(ep) => {
+          out.out_path = Some(op)
+          out.err_path = Some(ep)
+          out.combined = false
+          out.initialized = true
+          in_setup_tmpfile.val = false
+          return
+        }
+        None => os_remove_file(op) catch { _ => () }
+      }
+    }
+    None => ()
+  }
   error(None, "cannot open output-sync lock file: suppressing output-sync")
-  output_close(out)
   output_sync.val = OUTPUT_SYNC_NONE
+  output_close(out)
   in_setup_tmpfile.val = false
 }
 
 ///|
 /// C: output_dump() in output.c
 pub async fn output_dump(out : Output) -> Unit {
+  match out.out_path {
+    Some(op) => {
+      let out_bytes = os_read_file_bytes(op) catch {
+        _ => Bytes::make(0, b'\x00')
+      }
+      let err_bytes = if !out.combined {
+        match out.err_path {
+          Some(ep) =>
+            os_read_file_bytes(ep) catch {
+              _ => Bytes::make(0, b'\x00')
+            }
+          None => Bytes::make(0, b'\x00')
+        }
+      } else {
+        Bytes::make(0, b'\x00')
+      }
+      if out_bytes.length() > 0 || err_bytes.length() > 0 {
+        let traced = output_sync.val != OUTPUT_SYNC_RECURSE &&
+          should_print_dir()
+        if err_bytes.length() == 0 {
+          let buf : Array[Byte] = Array(capacity=out_bytes.length() + 128)
+          if traced {
+            let eb = os_string_to_bytes(format_working_directory(true))
+            for k = 0; k < eb.length(); k = k + 1 {
+              buf.push(eb[k])
+            }
+          }
+          for k = 0; k < out_bytes.length(); k = k + 1 {
+            buf.push(out_bytes[k])
+          }
+          if traced {
+            let lb = os_string_to_bytes(format_working_directory(false))
+            for k = 0; k < lb.length(); k = k + 1 {
+              buf.push(lb[k])
+            }
+          }
+          os_write_stdout_bytes(Bytes::from_array(buf[:]))
+        } else {
+          if traced {
+            let _ = log_working_directory(true)
+          }
+          if out_bytes.length() > 0 {
+            os_write_stdout_bytes(out_bytes)
+          }
+          if err_bytes.length() > 0 {
+            os_write_stderr_bytes(err_bytes)
+          }
+          if traced {
+            let _ = log_working_directory(false)
+          }
+        }
+        // Truncate temp files back to 0 so `out` can be reused (e.g. -Oline / make_sync).
+        os_open_write_empty(op, append=false) catch {
+          _ => ()
+        }
+        if !out.combined {
+          match out.err_path {
+            Some(ep) => os_open_write_empty(ep, append=false) catch { _ => () }
+            None => ()
+          }
+        }
+      }
+      if out.chunks.length() == 0 {
+        return
+      }
+    }
+    None => ()
+  }
   if out.chunks.length() == 0 {
     return
   }
@@ -402,6 +539,16 @@ pub async fn output_dump(out : Output) -> Unit {
 /// C: output_close(out) in output.c
 pub async fn output_close(out : Output) -> Unit {
   output_dump(out)
+  match out.out_path {
+    Some(op) => os_remove_file(op) catch { _ => () }
+    None => ()
+  }
+  if !out.combined {
+    match out.err_path {
+      Some(ep) => os_remove_file(ep) catch { _ => () }
+      None => ()
+    }
+  }
   output_init(out)
 }
 

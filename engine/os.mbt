@@ -785,8 +785,72 @@ pub fn[T] os_exit(code : Int32) -> T {
 }
 
 ///|
+/// Check whether stdout (fd 1) and stderr (fd 2) refer to the same underlying file/stream
+/// (matching GNU Make output.c check_io_state() fstat(1)==fstat(2) check).
+pub fn os_stdout_stderr_same() -> Bool {
+  if stdout_capture.val is Some(_) || stderr_capture.val is Some(_) {
+    return false
+  }
+  match (os_stat_identity("/dev/fd/1"), os_stat_identity("/dev/fd/2")) {
+    (Some(id1), Some(id2)) => id1 == id2
+    _ => false
+  }
+}
+
+///|
+/// Create a unique empty temporary file in TMPDIR for output-sync capture (mode 0600).
+/// Returns Some(absolute_path) on success, or None if TMPDIR is unwritable/missing.
+pub async fn os_create_output_tmpfile() -> String? {
+  let tmpdir_raw = match os_get_env_var("TMPDIR") {
+    Some(d) => if d.length() > 0 { d } else { "/tmp" }
+    None => "/tmp"
+  }
+  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
+  let hex = "0123456789abcdef"
+  let empty = Bytes::make(0, b'\x00')
+  for attempt = 0; attempt < 64; attempt = attempt + 1 {
+    let r1 = make_rand()
+    let r2 = make_rand()
+    let sb = StringBuilder(capacity=tmpdir.length() + 16)
+    sb.write_string(tmpdir)
+    if tmpdir != "/" {
+      sb.write_char('/')
+    }
+    sb.write_string("Gm")
+    for k = 0; k < 6; k = k + 1 {
+      let nibble = if k < 4 {
+        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
+      } else {
+        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
+      }
+      sb.write_char(hex[nibble].to_int().unsafe_to_char())
+    }
+    let path = sb.to_string()
+    let ok = try {
+      @afs.write_binary(path, empty[:], create_mode=CreateNew, permission=0o600)
+      true
+    } catch {
+      _ => false
+    }
+    if ok {
+      return Some(path)
+    }
+  }
+  None
+}
+
+///|
+/// Append raw bytes to a file (used by output-sync temp files).
+pub async fn os_append_file_bytes(path : String, b : Bytes) -> Unit {
+  if b.length() == 0 {
+    return
+  }
+  @afs.write_binary(path, b[:], append=true, create_mode=OpenOrCreate)
+}
+
+///|
 /// Run a child process, collecting stdout and returning (exit_code, stdout_bytes).
-/// Stderr is inherited (or collected into output_context / stderr_capture if active).
+/// Stderr is inherited (or redirected to output_context temp file / stderr_capture if active).
 pub async fn os_run_process_collect(
   prog : String,
   args : Array[String],
@@ -808,11 +872,15 @@ pub async fn os_run_process_collect(
       }
     None => ()
   }
-  let capture_err = stderr_capture.val is Some(_) || sync_out is Some(_)
-  let stderr_mode : @process.ProcessOutput = if capture_err {
-    Collect
-  } else {
-    Inherit
+  let sync_err_file : String? = match sync_out {
+    Some(ctx) => ctx.err_path
+    None => None
+  }
+  let capture_err = sync_err_file is None &&
+    (stderr_capture.val is Some(_) || sync_out is Some(_))
+  let stderr_mode : @process.ProcessOutput = match sync_err_file {
+    Some(ep) => AppendFile(ep)
+    None => if capture_err { Collect } else { Inherit }
   }
   let res = @process.run(
     prog,
@@ -825,20 +893,22 @@ pub async fn os_run_process_collect(
     cwd=workdir,
     accepted_exit_code=fn(_) { true },
   )
-  match sync_out {
-    Some(ctx) => {
-      let eb = res.stderr_binary()
-      if eb.length() > 0 {
-        output_append_bytes(ctx, true, eb)
-      }
-    }
-    None =>
-      if capture_err {
-        match stderr_capture.val {
-          Some(sb) => sb.write_string(os_bytes_to_string(res.stderr_binary()))
-          None => ()
+  if sync_err_file is None {
+    match sync_out {
+      Some(ctx) => {
+        let eb = res.stderr_binary()
+        if eb.length() > 0 {
+          output_append_bytes(ctx, true, eb)
         }
       }
+      None =>
+        if capture_err {
+          match stderr_capture.val {
+            Some(sb) => sb.write_string(os_bytes_to_string(res.stderr_binary()))
+            None => ()
+          }
+        }
+    }
   }
   (res.exit_code, res.stdout_binary())
 }
@@ -895,6 +965,20 @@ pub async fn os_run_process_inherit(
 }
 
 ///|
+/// Opaque handle to a spawned child process (exposes non-blocking exit status query for cleanup).
+pub struct JobProcessHandle {
+  priv proc : @process.Process
+}
+
+///|
+/// Return the child's raw exit status if already exited (negative `-sig` if killed by signal).
+pub fn JobProcessHandle::try_exit_status(self : JobProcessHandle) -> Int32? {
+  self.proc.try_wait() catch {
+    _ => None
+  }
+}
+
+///|
 /// Completion event for a background job process.
 pub struct SpawnedResult {
   child_id : Int32
@@ -907,9 +991,10 @@ pub struct SpawnedResult {
 
 ///|
 /// Spawn a child process inside a TaskGroup and push its completion onto `queue`.
-/// Returns the child's PID immediately.
-/// When `collect_output` is true, stdout and stderr are collected (or combined
-/// when `combine_stderr` is true) and attached to `SpawnedResult`.
+/// Returns `(pid, handle)` immediately.
+/// For `--output-sync` (`-O`), `out_file`/`err_file` redirect child stdout/stderr
+/// directly to temp files (with `DuplicateStdout` when `combine_stderr` is true),
+/// avoiding pipe deadlocks on backgrounded grandchildren and preserving interleaving.
 pub async fn os_spawn_job_process(
   tg : @async.TaskGroup,
   queue : @aqueue.Queue[SpawnedResult],
@@ -919,9 +1004,11 @@ pub async fn os_spawn_job_process(
   env : Map[String, String],
   good_stdin : Bool,
   collect_output : Bool,
+  out_file~ : String? = None,
+  err_file~ : String? = None,
   combine_stderr~ : Bool = false,
   cwd? : String,
-) -> Int32 {
+) -> (Int32, JobProcessHandle) {
   let workdir = match cwd {
     Some(d) => os_resolve_path(d)
     None => os_get_cwd()
@@ -931,20 +1018,31 @@ pub async fn os_spawn_job_process(
   } else {
     Empty
   }
-  let capture_out = collect_output || stdout_capture.val is Some(_)
-  let capture_err = (collect_output && !combine_stderr) ||
-    (!collect_output && stderr_capture.val is Some(_))
-  let stdout_mode : @process.ProcessOutput = if capture_out {
-    Collect
-  } else {
-    Inherit
+  let use_tmpfiles = collect_output && out_file is Some(_)
+  let capture_out = (!use_tmpfiles && collect_output) ||
+    (!use_tmpfiles && stdout_capture.val is Some(_))
+  let capture_err = (!use_tmpfiles && collect_output && !combine_stderr) ||
+    (!use_tmpfiles && !collect_output && stderr_capture.val is Some(_))
+  let stdout_mode : @process.ProcessOutput = match out_file {
+    Some(op) if collect_output => AppendFile(op)
+    _ => if capture_out { Collect } else { Inherit }
   }
-  let stderr_mode : @process.ProcessOutput = if collect_output && combine_stderr {
+  let stderr_mode : @process.ProcessOutput = if collect_output &&
+    use_tmpfiles &&
+    combine_stderr {
     DuplicateStdout
-  } else if capture_err {
-    Collect
   } else {
-    Inherit
+    match err_file {
+      Some(ep) if collect_output => AppendFile(ep)
+      _ =>
+        if collect_output && combine_stderr {
+          DuplicateStdout
+        } else if capture_err {
+          Collect
+        } else {
+          Inherit
+        }
+    }
   }
   let proc = @process.spawn(
     tg,
@@ -961,6 +1059,7 @@ pub async fn os_spawn_job_process(
   )
   proc.stdin.close()
   let pid = proc.pid
+  let handle : JobProcessHandle = { proc, }
   tg.spawn_bg(no_wait=true, allow_failure=true, async fn() {
     let mut out_bytes : Bytes? = None
     let mut err_bytes : Bytes? = None
@@ -979,10 +1078,24 @@ pub async fn os_spawn_job_process(
             err_bytes = Some(proc.stderr.read_all())
           })
         }
-        code = proc.wait() catch { _ => 127 }
+        code = proc.wait() catch {
+          err => {
+            if @async.is_being_cancelled() {
+              raise err
+            }
+            127
+          }
+        }
       })
     } else {
-      code = proc.wait() catch { _ => 127 }
+      code = proc.wait() catch {
+        err => {
+          if @async.is_being_cancelled() {
+            raise err
+          }
+          127
+        }
+      }
     }
     if !collect_output {
       match (stdout_capture.val, out_bytes) {
@@ -1000,12 +1113,12 @@ pub async fn os_spawn_job_process(
       pid,
       exit_code,
       exit_sig,
-      stdout_bytes: if collect_output {
+      stdout_bytes: if collect_output && !use_tmpfiles {
         out_bytes
       } else {
         None
       },
-      stderr_bytes: if collect_output && !combine_stderr {
+      stderr_bytes: if collect_output && !use_tmpfiles && !combine_stderr {
         err_bytes
       } else {
         None
@@ -1014,7 +1127,7 @@ pub async fn os_spawn_job_process(
       _ => false
     }
   })
-  pid
+  (pid, handle)
 }
 
 ///|
