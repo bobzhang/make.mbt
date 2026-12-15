@@ -703,6 +703,16 @@ pub async fn main_die_cleanup(status : Int32) -> Unit {
     if print_data_base_flag.val {
       print_data_base()
     }
+    match output_context.val {
+      Some(ctx) => {
+        output_close(ctx)
+        if !physical_equal(ctx, make_sync) {
+          output_close(make_sync)
+        }
+        output_unset()
+      }
+      None => ()
+    }
     output_close_stdio()
   }
 }
@@ -1892,7 +1902,7 @@ async fn run_make_main_inner(
   init_special_variables()
   let _ = define_variable(".SHELLFLAGS", "-c", ODefault, false)
   let _ = define_variable(".LOADED", "", ODefault, false)
-  let features = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export check-symlink"
+  let features = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export check-symlink output-sync"
   let _ = define_variable(".FEATURES", features, ODefault, false)
 
   // Import host environment variables (main.c:1513-1572).
@@ -1930,6 +1940,12 @@ async fn run_make_main_inner(
   }
   decode_env_switches(MAKEFLAGS_NAME, OCommand)
 
+  // In output sync mode, collect output generated while parsing makefiles (main.c:1606-1608).
+  let mut syncing = output_sync.val == OUTPUT_SYNC_LINE ||
+    output_sync.val == OUTPUT_SYNC_TARGET
+  make_sync.syncout = syncing
+  output_set(make_sync)
+
   // Parse CLI arguments (main.c:1611-1620).
   let env_slots = arg_job_slots.val
   arg_job_slots.val = INVALID_JOB_SLOTS
@@ -1961,6 +1977,15 @@ async fn run_make_main_inner(
     }
     None => ()
   }
+
+  // Update make_sync after CLI switches (main.c:1674-1681).
+  syncing = output_sync.val == OUTPUT_SYNC_LINE ||
+    output_sync.val == OUTPUT_SYNC_TARGET
+  if make_sync.syncout && !syncing {
+    output_close(make_sync)
+  }
+  make_sync.syncout = syncing
+  output_set(make_sync)
 
   // Figure out MAKELEVEL (main.c:1684-1690).
   match lookup_variable(MAKELEVEL_NAME) {
@@ -2167,6 +2192,16 @@ async fn run_make_main_inner(
   if arg_job_slots.val == INVALID_JOB_SLOTS || argv_slots != INVALID_JOB_SLOTS {
     arg_job_slots.val = old_arg_job_slots
   }
+
+  // Update make_sync after makefile MAKEFLAGS (main.c:2106-2113).
+  syncing = output_sync.val == OUTPUT_SYNC_LINE ||
+    output_sync.val == OUTPUT_SYNC_TARGET
+  if make_sync.syncout && !syncing {
+    output_close(make_sync)
+  }
+  make_sync.syncout = syncing
+  output_set(make_sync)
+
   disable_builtins()
 
   // Final job slots configuration (main.c:2162-2167).
@@ -2175,6 +2210,14 @@ async fn run_make_main_inner(
     1U
   } else {
     arg_job_slots.val.reinterpret_as_uint()
+  }
+
+  // Disable output-sync for non-parallel builds (main.c:2207-2213).
+  if syncing && job_slots.val == 1U {
+    output_unset()
+    output_close(make_sync)
+    syncing = false
+    output_sync.val = OUTPUT_SYNC_NONE
   }
 
   // Re-define MAKEFLAGS and MFLAGS after reading makefiles (main.c:2248).
@@ -2214,6 +2257,10 @@ async fn run_make_main_inner(
       None => ()
     }
   }
+
+  // Dump any output collected while parsing makefiles (main.c:2322-2323).
+  output_unset()
+  output_close(make_sync)
 
   match shuffle_mode_opt.val {
     Some(sm) => db_print(DB_BASIC, "Enabled shuffle mode: \{sm}\n")

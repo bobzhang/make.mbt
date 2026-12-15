@@ -209,12 +209,79 @@ pub fn should_print_dir() -> Bool {
   if print_directory_flag.val >= 0 {
     return print_directory_flag.val != 0
   }
-  !run_silent.val && (makelevel.val > 0U || has_chdir_directories.val)
+  !silent_flag.val && (makelevel.val > 0U || has_chdir_directories.val)
 }
 
 ///|
-/// C: log_working_directory() in output.c
-pub async fn log_working_directory(entering : Bool) -> Bool {
+/// Buffered chunk in an Output sync context.
+priv enum OutputChunk {
+  Str(Bool, String) // (is_err, text)
+  Bin(Bool, Bytes) // (is_err, raw bytes)
+}
+
+///|
+/// C: struct output in output.h (output-sync buffer).
+pub struct Output {
+  mut syncout : Bool
+  mut initialized : Bool
+  priv chunks : Array[OutputChunk]
+}
+
+///|
+pub fn Output::new() -> Output {
+  {
+    syncout: output_sync.val != OUTPUT_SYNC_NONE,
+    initialized: false,
+    chunks: [],
+  }
+}
+
+///|
+/// C: output_init() in output.c
+pub fn output_init(out : Output) -> Unit {
+  out.chunks.clear()
+  out.initialized = false
+  out.syncout = output_sync.val != OUTPUT_SYNC_NONE
+}
+
+///|
+/// C: output_context global in output.c
+pub let output_context : Ref[Output?] = { val: None, }
+
+///|
+/// C: make_sync global in main.c
+pub let make_sync : Output = { syncout: false, initialized: false, chunks: [], }
+
+///|
+let in_setup_tmpfile : Ref[Bool] = { val: false, }
+
+///|
+pub fn output_set(out : Output) -> Unit {
+  output_context.val = Some(out)
+}
+
+///|
+pub fn output_unset() -> Unit {
+  output_context.val = None
+}
+
+///|
+pub fn output_append_bytes(out : Output, is_err : Bool, b : Bytes) -> Unit {
+  if b.length() > 0 {
+    out.chunks.push(Bin(is_err, b))
+  }
+}
+
+///|
+pub fn output_append_string(out : Output, is_err : Bool, s : String) -> Unit {
+  if s.length() > 0 {
+    out.chunks.push(Str(is_err, s))
+  }
+}
+
+///|
+/// Format Entering/Leaving directory line without writing it yet.
+fn format_working_directory(entering : Bool) -> String {
   let sb = StringBuilder()
   if print_data_base_flag.val {
     sb.write_string("# ")
@@ -236,13 +303,155 @@ pub async fn log_working_directory(entering : Bool) -> Bool {
         sb.write_string("\{prog}[\{lvl}]: \{verb} directory '\{dir}'\n")
       }
   }
-  os_write_stdout(sb.to_string())
+  sb.to_string()
+}
+
+///|
+/// C: log_working_directory() in output.c
+pub async fn log_working_directory(entering : Bool) -> Bool {
+  os_write_stdout(format_working_directory(entering))
   true
+}
+
+///|
+/// C: setup_tmpfile() in output.c (validates TMPDIR writability for SV 63333).
+async fn setup_tmpfile(out : Output) -> Unit {
+  if in_setup_tmpfile.val {
+    return
+  }
+  in_setup_tmpfile.val = true
+  if stdout_capture.val is Some(_) || os_check_tmpdir_writable() {
+    out.initialized = true
+    in_setup_tmpfile.val = false
+    return
+  }
+  error(None, "cannot open output-sync lock file: suppressing output-sync")
+  output_close(out)
+  output_sync.val = OUTPUT_SYNC_NONE
+  in_setup_tmpfile.val = false
+}
+
+///|
+/// Encode a MoonBit String (UTF-16) into UTF-8 Bytes.
+fn string_to_utf8_bytes(s : String) -> Bytes {
+  let out : Array[Byte] = Array(capacity=s.length())
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let c = s[i].to_int()
+    if c < 0x80 {
+      out.push(c.to_byte())
+      i += 1
+    } else if c < 0x800 {
+      out.push((0xC0 | (c >> 6)).to_byte())
+      out.push((0x80 | (c & 0x3F)).to_byte())
+      i += 1
+    } else if c >= 0xD800 && c <= 0xDBFF && i + 1 < len {
+      let c2 = s[i + 1].to_int()
+      if c2 >= 0xDC00 && c2 <= 0xDFFF {
+        let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00)
+        out.push((0xF0 | (cp >> 18)).to_byte())
+        out.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+        out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+        out.push((0x80 | (cp & 0x3F)).to_byte())
+        i += 2
+      } else {
+        out.push((0xE0 | (c >> 12)).to_byte())
+        out.push((0x80 | ((c >> 6) & 0x3F)).to_byte())
+        out.push((0x80 | (c & 0x3F)).to_byte())
+        i += 1
+      }
+    } else {
+      out.push((0xE0 | (c >> 12)).to_byte())
+      out.push((0x80 | ((c >> 6) & 0x3F)).to_byte())
+      out.push((0x80 | (c & 0x3F)).to_byte())
+      i += 1
+    }
+  }
+  Bytes::from_array(out[:])
+}
+
+///|
+/// C: output_dump() in output.c
+pub async fn output_dump(out : Output) -> Unit {
+  if out.chunks.length() == 0 {
+    return
+  }
+  let traced = output_sync.val != OUTPUT_SYNC_RECURSE && should_print_dir()
+  // Fast path: if all chunks are stdout (Str or Bin), coalesce into a single
+  // atomic write so concurrent sub-makes never interleave Entering/body/Leaving.
+  let mut all_stdout = true
+  for ch in out.chunks {
+    match ch {
+      Str(false, _) | Bin(false, _) => ()
+      _ => {
+        all_stdout = false
+        break
+      }
+    }
+  }
+  if all_stdout {
+    let buf : Array[Byte] = []
+    if traced {
+      let eb = string_to_utf8_bytes(format_working_directory(true))
+      for k = 0; k < eb.length(); k = k + 1 {
+        buf.push(eb[k])
+      }
+    }
+    for ch in out.chunks {
+      match ch {
+        Str(_, s) => {
+          let sb = string_to_utf8_bytes(s)
+          for k = 0; k < sb.length(); k = k + 1 {
+            buf.push(sb[k])
+          }
+        }
+        Bin(_, b) =>
+          for k = 0; k < b.length(); k = k + 1 {
+            buf.push(b[k])
+          }
+      }
+    }
+    if traced {
+      let lb = string_to_utf8_bytes(format_working_directory(false))
+      for k = 0; k < lb.length(); k = k + 1 {
+        buf.push(lb[k])
+      }
+    }
+    os_write_stdout_bytes(Bytes::from_array(buf[:]))
+  } else {
+    if traced {
+      let _ = log_working_directory(true)
+    }
+    for ch in out.chunks {
+      match ch {
+        Str(false, s) => os_write_stdout(s)
+        Str(true, s) => os_write_stderr(s)
+        Bin(false, b) => os_write_stdout_bytes(b)
+        Bin(true, b) => os_write_stderr_bytes(b)
+      }
+    }
+    if traced {
+      let _ = log_working_directory(false)
+    }
+  }
+  out.chunks.clear()
+}
+
+///|
+/// C: output_close(out) in output.c
+pub async fn output_close(out : Output) -> Unit {
+  output_dump(out)
+  output_init(out)
 }
 
 ///|
 /// C: output_start() in output.c
 pub async fn output_start() -> Unit {
+  match output_context.val {
+    Some(ctx) => if ctx.syncout && !ctx.initialized { setup_tmpfile(ctx) }
+    None => ()
+  }
   if output_sync.val == OUTPUT_SYNC_NONE ||
     output_sync.val == OUTPUT_SYNC_RECURSE {
     if !stdio_traced.val && should_print_dir() {
@@ -258,6 +467,14 @@ pub async fn outputs(is_err : Bool, msg : String) -> Unit {
     return
   }
   output_start()
+  match output_context.val {
+    Some(ctx) =>
+      if ctx.syncout && ctx.initialized {
+        output_append_string(ctx, is_err, msg)
+        return
+      }
+    None => ()
+  }
   if is_err {
     os_write_stderr(msg)
   } else {
@@ -387,6 +604,9 @@ pub fn reset_output_globals() -> Unit {
   print_directory_flag.val = -1
   has_chdir_directories.val = false
   output_sync.val = OUTPUT_SYNC_NONE
+  output_context.val = None
+  output_init(make_sync)
+  in_setup_tmpfile.val = false
   posix_pedantic.val = false
   env_overrides.val = false
   just_print_flag.val = false

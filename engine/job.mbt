@@ -80,6 +80,7 @@ priv struct Child {
   mut recursive : Bool
   mut jobslot : Bool
   dontcare : Bool
+  output : Output
 }
 
 ///|
@@ -220,6 +221,7 @@ async fn child_error(
     None => ""
   }
 
+  output_set(child.output)
   show_goal_error()
 
   if exit_sig == 0 {
@@ -228,6 +230,7 @@ async fn child_error(
     let s = strsignal_name(exit_sig)
     error(None, "\{pre}[\{nm}: \{f.name}] \{s}\{dump}\{post}\{smode}")
   }
+  output_unset()
 }
 
 ///|
@@ -786,8 +789,8 @@ fn unlink_child(target : Child) -> Unit {
 
 ///|
 /// C: free_child() in job.c
-fn free_child(_child : Child) -> Unit {
-  // Memory is garbage-collected; output cleanup will hook in here for --output-sync.
+async fn free_child(child : Child) -> Unit {
+  output_close(child.output)
 }
 
 ///|
@@ -848,6 +851,7 @@ async fn spawn_argv_async(
   for i = 1; i < argv.length(); i = i + 1 {
     args.push(argv[i])
   }
+  let collect_out = child.output.syncout && child.output.initialized
   match (job_task_group.val, completion_queue.val) {
     (Some(tg), Some(q)) => {
       let pid = os_spawn_job_process(
@@ -858,7 +862,7 @@ async fn spawn_argv_async(
         args,
         env,
         child.good_stdin,
-        false,
+        collect_out,
       ) catch {
         err => {
           let emsg = os_error_message(err)
@@ -876,7 +880,7 @@ async fn spawn_argv_async(
               sh_argv,
               env,
               child.good_stdin,
-              false,
+              collect_out,
             ) catch {
               err2 => {
                 error(None, "\{orig_prog}: \{os_error_message(err2)}")
@@ -971,6 +975,7 @@ async fn start_job_command(child : Child) -> Unit {
         set_command_state(child.file, CsRunning)
         child.file.update_status = UsSuccess
         notice_finished_file(child.file)
+        output_unset()
         return
       }
     }
@@ -1042,6 +1047,7 @@ async fn start_job_command(child : Child) -> Unit {
       (flags & COMMANDS_RECURSE) == 0 {
       child.file.update_status = UsQuestion
       notice_finished_file(child.file)
+      output_unset()
       return
     }
 
@@ -1060,9 +1066,21 @@ async fn start_job_command(child : Child) -> Unit {
           set_command_state(child.file, CsRunning)
           child.file.update_status = UsSuccess
           notice_finished_file(child.file)
+          output_unset()
           return
         }
       Some(a) => a
+    }
+
+    // Determine whether to sync this command's output (job.c:1325-1333).
+    child.output.syncout = output_sync.val != OUTPUT_SYNC_NONE &&
+      (
+        output_sync.val == OUTPUT_SYNC_RECURSE ||
+        (flags & COMMANDS_RECURSE) == 0
+      )
+    output_set(child.output)
+    if !child.output.syncout {
+      output_dump(child.output)
     }
 
     // Echo command line if appropriate.
@@ -1085,6 +1103,7 @@ async fn start_job_command(child : Child) -> Unit {
         set_command_state(child.file, CsRunning)
         child.file.update_status = UsSuccess
         notice_finished_file(child.file)
+        output_unset()
         return
       }
     }
@@ -1097,6 +1116,7 @@ async fn start_job_command(child : Child) -> Unit {
         set_command_state(child.file, CsRunning)
         child.file.update_status = UsSuccess
         notice_finished_file(child.file)
+        output_unset()
         return
       }
     }
@@ -1122,6 +1142,7 @@ async fn start_job_command(child : Child) -> Unit {
       job_counter.val += 1U
     }
     set_command_state(child.file, CsRunning)
+    output_unset()
     return
   }
 }
@@ -1271,6 +1292,20 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
               Some(c) => {
                 exit_code = ev.exit_code
                 exit_sig = ev.exit_sig
+                match ev.stdout_bytes {
+                  Some(b) =>
+                    if b.length() > 0 {
+                      output_append_bytes(c.output, false, b)
+                    }
+                  None => ()
+                }
+                match ev.stderr_bytes {
+                  Some(b) =>
+                    if b.length() > 0 {
+                      output_append_bytes(c.output, true, b)
+                    }
+                  None => ()
+                }
                 if exit_sig == 0 && exit_code == 0 {
                   db_print(
                     DB_JOBS,
@@ -1336,6 +1371,9 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
         if handling_fatal_signal.val {
           c.file.update_status = UsFailed
         } else {
+          if output_sync.val == OUTPUT_SYNC_LINE {
+            output_dump(c.output)
+          }
           start_job_command(c)
           if c.file.command_state == CsRunning {
             continue
@@ -1348,6 +1386,8 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
         c.file.update_status = UsSuccess
       }
     }
+
+    output_dump(c.output)
 
     if !handling_fatal_signal.val && !c.file.updated {
       notice_finished_file(c.file)
@@ -1393,13 +1433,6 @@ pub async fn new_job(file : File) -> Unit {
   let nlines = cmds.ncommand_lines
   let expanded_lines : Array[String] = Array(capacity=nlines)
 
-  for i = 0; i < nlines; i = i + 1 {
-    let collapsed = collapse_varref_bsnl(raw_lines[i])
-    cmds.fileinfo.offset = i.to_uint64()
-    expanded_lines.push(expand_string_for_file(collapsed, Some(file.vars)))
-  }
-  cmds.fileinfo.offset = 0UL
-
   let cid = next_child_id.val
   next_child_id.val += 1
   let child : Child = {
@@ -1416,7 +1449,18 @@ pub async fn new_job(file : File) -> Unit {
     recursive: false,
     jobslot: false,
     dontcare: file.dontcare,
+    output: Output::new(),
   }
+
+  // Start saving output in case recipe expansion uses $(info ...), $(shell ...), etc.
+  output_set(child.output)
+
+  for i = 0; i < nlines; i = i + 1 {
+    let collapsed = collapse_varref_bsnl(raw_lines[i])
+    cmds.fileinfo.offset = i.to_uint64()
+    expanded_lines.push(expand_string_for_file(collapsed, Some(file.vars)))
+  }
+  cmds.fileinfo.offset = 0UL
 
   let _ = job_next_command(child)
 
@@ -1492,4 +1536,5 @@ pub async fn new_job(file : File) -> Unit {
       reap_children(true, false)
     }
   }
+  output_unset()
 }

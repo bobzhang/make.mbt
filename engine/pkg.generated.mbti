@@ -470,6 +470,8 @@ pub fn make_rand() -> UInt32
 
 pub fn make_seed(UInt32) -> Unit
 
+pub let make_sync : Output
+
 pub fn make_toui(String) -> (UInt32, String?)
 
 pub let makelevel : @ref.Ref[UInt32]
@@ -517,6 +519,8 @@ pub fn os_args() -> Array[String]
 pub async fn os_can_execute(String) -> Bool
 
 pub async fn os_chdir_logical(String) -> Unit
+
+pub async fn os_check_tmpdir_writable() -> Bool
 
 pub fn os_create_dir(String) -> Unit raise
 
@@ -588,11 +592,27 @@ pub async fn os_write_stdout(String) -> Unit
 
 pub async fn os_write_stdout_bytes(Bytes) -> Unit
 
+pub fn output_append_bytes(Output, Bool, Bytes) -> Unit
+
+pub fn output_append_string(Output, Bool, String) -> Unit
+
+pub async fn output_close(Output) -> Unit
+
 pub async fn output_close_stdio() -> Unit
+
+pub let output_context : @ref.Ref[Output?]
+
+pub async fn output_dump(Output) -> Unit
+
+pub fn output_init(Output) -> Unit
+
+pub fn output_set(Output) -> Unit
 
 pub async fn output_start() -> Unit
 
 pub let output_sync : @ref.Ref[Int32]
+
+pub fn output_unset() -> Unit
 
 pub async fn outputs(Bool, String) -> Unit
 
@@ -950,6 +970,13 @@ pub(all) struct Nameseq {
   mut name : String
 }
 pub fn Nameseq::new(String) -> Self
+
+pub struct Output {
+  mut syncout : Bool
+  mut initialized : Bool
+  // private fields
+}
+pub fn Output::new() -> Self
 
 pub struct ParsedVarDef {
   raw_name : String

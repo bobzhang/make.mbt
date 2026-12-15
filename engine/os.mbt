@@ -347,7 +347,7 @@ pub fn[T] os_exit(code : Int32) -> T {
 
 ///|
 /// Run a child process, collecting stdout and returning (exit_code, stdout_bytes).
-/// Stderr is inherited (or collected into stderr_capture if test capture is active).
+/// Stderr is inherited (or collected into output_context / stderr_capture if active).
 pub async fn os_run_process_collect(
   prog : String,
   args : Array[String],
@@ -358,7 +358,18 @@ pub async fn os_run_process_collect(
     Some(d) => os_resolve_path(d)
     None => os_get_cwd()
   }
-  let capture_err = stderr_capture.val is Some(_)
+  let mut sync_out : Output? = None
+  match output_context.val {
+    Some(ctx) =>
+      if ctx.syncout {
+        output_start()
+        if ctx.syncout && ctx.initialized {
+          sync_out = Some(ctx)
+        }
+      }
+    None => ()
+  }
+  let capture_err = stderr_capture.val is Some(_) || sync_out is Some(_)
   let stderr_mode : @process.ProcessOutput = if capture_err {
     Collect
   } else {
@@ -375,14 +386,23 @@ pub async fn os_run_process_collect(
     cwd=workdir,
     accepted_exit_code=fn(_) { true },
   )
-  if capture_err {
-    match stderr_capture.val {
-      Some(sb) => {
-        let err_txt = res.stderr_text() catch { _ => "" }
-        sb.write_string(err_txt)
+  match sync_out {
+    Some(ctx) => {
+      let eb = res.stderr_binary()
+      if eb.length() > 0 {
+        output_append_bytes(ctx, true, eb)
       }
-      None => ()
     }
+    None =>
+      if capture_err {
+        match stderr_capture.val {
+          Some(sb) => {
+            let err_txt = res.stderr_text() catch { _ => "" }
+            sb.write_string(err_txt)
+          }
+          None => ()
+        }
+      }
   }
   (res.exit_code, res.stdout_binary())
 }
@@ -629,6 +649,51 @@ pub async fn os_chdir_logical(dir : String) -> Unit {
   d.close()
   let canonical = @afs.realpath(resolved) catch { _ => resolved }
   logical_cwd.val = normalize_cwd_path(canonical)
+}
+
+///|
+/// Check whether TMPDIR is writable by probing with a temporary file (and
+/// immediately removing it). Used by output-sync setup_tmpfile() (SV 63333).
+pub async fn os_check_tmpdir_writable() -> Bool {
+  let tmpdir_raw = match os_get_env_var("TMPDIR") {
+    Some(d) => if d.length() > 0 { d } else { "/tmp" }
+    None => "/tmp"
+  }
+  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
+  let hex = "0123456789abcdef"
+  let empty = Bytes::make(0, b'\x00')
+  for attempt = 0; attempt < 16; attempt = attempt + 1 {
+    let r1 = make_rand()
+    let r2 = make_rand()
+    let sb = StringBuilder(capacity=tmpdir.length() + 16)
+    sb.write_string(tmpdir)
+    if tmpdir != "/" {
+      sb.write_char('/')
+    }
+    sb.write_string("Gm")
+    for k = 0; k < 6; k = k + 1 {
+      let nibble = if k < 4 {
+        ((r1 >> (k * 4)) & 0xfU).reinterpret_as_int()
+      } else {
+        ((r2 >> ((k - 4) * 4)) & 0xfU).reinterpret_as_int()
+      }
+      sb.write_char(hex[nibble].to_int().unsafe_to_char())
+    }
+    let path = sb.to_string()
+    let ok = try {
+      @afs.write_binary(path, empty[:], create_mode=CreateNew)
+      true
+    } catch {
+      _ => false
+    }
+    if ok {
+      @xfs.remove_file(path) catch {
+        _ => ()
+      }
+      return true
+    }
+  }
+  false
 }
 
 ///|
