@@ -341,6 +341,22 @@ pub fn os_is_exec_format_error(err : Error) -> Bool {
 }
 
 ///|
+/// Return true if err is an unrecoverable fopen error (EMFILE, ENFILE, ENOMEM).
+/// On both Darwin and Linux: ENOMEM=12, ENFILE=23, EMFILE=24.
+pub fn os_is_fatal_fopen_error(err : Error) -> Bool {
+  match err {
+    @os_error.OsError(_, raw_code~, ..) =>
+      raw_code == 12 || raw_code == 23 || raw_code == 24
+    _ => {
+      let msg = os_error_message(err)
+      msg == "Too many open files" ||
+      msg == "Too many open files in system" ||
+      msg == "Cannot allocate memory"
+    }
+  }
+}
+
+///|
 /// Check if a path is executable (resolved against logical cwd).
 pub async fn os_can_execute(path : String) -> Bool {
   if path.length() == 0 {
@@ -465,31 +481,205 @@ pub async fn os_open_and_read_text(path : String) -> (OpenReadFile, String) {
 }
 
 ///|
-/// Read a single-hop symlink target via `/usr/bin/readlink` (used only when `-L` encounters a symlink).
-pub async fn os_readlink(path : String) -> String? {
+/// Get file mtime as Ok(Some((sec, nsec))), Ok(None) on ENOENT/ENOTDIR, or Err(strerror)
+/// on other stat/lstat errors (e.g., EACCES, ELOOP, ENAMETOOLONG).
+pub async fn os_stat_mtime_result(
+  path : String,
+  follow_symlink~ : Bool = true,
+) -> Result[(Int64, Int32)?, String] {
+  if path.length() == 0 {
+    return Ok(None)
+  }
+  try {
+    let ts = @afs.mtime(os_resolve_path(path), follow_symlink~)
+    Ok(Some((ts.sec(), ts.subsec_nanos())))
+  } catch {
+    @os_error.OsError(NotFound, ..) | @os_error.OsError(NotDirectory, ..) =>
+      Ok(None)
+    err => Err(os_error_message(err))
+  }
+}
+
+///|
+/// Get file kind as Ok(Some(kind)), Ok(None) on ENOENT/ENOTDIR, or Err(strerror)
+/// on other stat/lstat errors.
+pub async fn os_file_kind_result(
+  path : String,
+  follow_symlink~ : Bool = true,
+) -> Result[@afs.FileKind?, String] {
+  if path.length() == 0 {
+    return Ok(None)
+  }
+  try {
+    let k = @afs.kind(os_resolve_path(path), follow_symlink~)
+    Ok(Some(k))
+  } catch {
+    @os_error.OsError(NotFound, ..) | @os_error.OsError(NotDirectory, ..) =>
+      Ok(None)
+    err => Err(os_error_message(err))
+  }
+}
+
+///|
+/// Resolve an executable name in the host PATH (for internal helpers like `readlink`).
+async fn os_find_in_host_path(prog : String) -> String? {
+  let path_val = match os_get_env_var("PATH") {
+    Some(p) => if p.length() > 0 { p } else { "/usr/bin:/bin" }
+    None => "/usr/bin:/bin"
+  }
+  let plen = path_val.length()
+  let mut pos = 0
+  while true {
+    let colon = str_index_char(path_val, pos, ':'.to_int())
+    let dir = if colon < 0 {
+      str_slice(path_val, pos, plen)
+    } else {
+      str_slice(path_val, pos, colon)
+    }
+    let cand = if dir.length() == 0 || dir == "." {
+      prog
+    } else if dir[dir.length() - 1] == '/' {
+      dir + prog
+    } else {
+      dir + "/" + prog
+    }
+    if os_is_file(cand) && os_can_execute(cand) {
+      return Some(cand)
+    }
+    if colon < 0 {
+      break
+    }
+    pos = colon + 1
+  }
+  None
+}
+
+///|
+/// Read a single-hop symlink target via `readlink -- <path>` resolved through PATH
+/// (used only when `-L` encounters a symlink). Decodes output via surrogateescape.
+pub async fn os_readlink_result(path : String) -> Result[String, String] {
   let resolved = os_resolve_path(path)
   if resolved.length() == 0 {
-    return None
+    return Err("No such file or directory")
+  }
+  let readlink_bin = match os_find_in_host_path("readlink") {
+    Some(p) => p
+    None => "/usr/bin/readlink"
   }
   let res = @process.run(
-    "/usr/bin/readlink",
-    [resolved][:],
+    readlink_bin,
+    ["--", resolved][:],
     stdin=Empty,
     stdout=Collect,
-    stderr=Discard,
+    stderr=Collect,
     accepted_exit_code=fn(_) { true },
   ) catch {
-    _ => return None
+    err => return Err(os_error_message(err))
   }
   if res.exit_code != 0 {
-    return None
+    let err_raw = os_bytes_to_string(res.stderr_binary())
+    let msg = if err_raw.length() > 0 {
+      let mut end = err_raw.length()
+      while end > 0 && (err_raw[end - 1] == '\n' || err_raw[end - 1] == '\r') {
+        end -= 1
+      }
+      str_slice(err_raw, 0, end)
+    } else {
+      "Invalid argument"
+    }
+    return Err(msg)
   }
   let raw = os_bytes_to_string(res.stdout_binary())
   let len = raw.length()
   if len > 0 && raw[len - 1] == '\n' {
-    Some(str_slice(raw, 0, len - 1))
+    Ok(str_slice(raw, 0, len - 1))
   } else {
-    Some(raw)
+    Ok(raw)
+  }
+}
+
+///|
+/// Read a single-hop symlink target, returning None on error.
+pub async fn os_readlink(path : String) -> String? {
+  match os_readlink_result(path) {
+    Ok(t) => Some(t)
+    Err(_) => None
+  }
+}
+
+///|
+/// Detect if stdout (fd=1) or stderr (fd=2) is attached to a TTY.
+/// Returns Some(ttyname) or Some("true") if it is a TTY, or None otherwise.
+/// Fast-paths non-CharDevice streams (pipes, files) and `/dev/null` with zero spawns.
+pub async fn os_isatty_name(fd : Int32) -> String? {
+  let fd_path = if fd == 1 {
+    "/dev/fd/1"
+  } else if fd == 2 {
+    "/dev/fd/2"
+  } else {
+    return None
+  }
+  let kind = @afs.kind(fd_path) catch { _ => return None }
+  match kind {
+    @afs.Regular
+    | @afs.Directory
+    | @afs.Pipe
+    | @afs.Socket
+    | @afs.BlockDevice
+    | @afs.SymLink => return None
+    @afs.Console => return Some("true")
+    _ => ()
+  }
+  match (os_stat_identity(fd_path), os_stat_identity("/dev/null")) {
+    (Some(id1), Some(id2)) => if id1 == id2 { return None }
+    _ => ()
+  }
+  if fd == 1 {
+    let res = @process.run(
+      "/bin/sh",
+      [
+        "-c", "if [ -t 1 ]; then tty <&1 >&2 2>/dev/null || echo true >&2; else exit 1; fi",
+      ][:],
+      stdin=Empty,
+      stdout=Inherit,
+      stderr=Collect,
+      accepted_exit_code=fn(_) { true },
+    ) catch {
+      _ => return None
+    }
+    if res.exit_code != 0 {
+      return None
+    }
+    let s = os_bytes_to_string(res.stderr_binary())
+    let mut end = s.length()
+    while end > 0 && (s[end - 1] == '\n' || s[end - 1] == '\r') {
+      end -= 1
+    }
+    let name = str_slice(s, 0, end)
+    Some(if name.length() > 0 { name } else { "true" })
+  } else {
+    let res = @process.run(
+      "/bin/sh",
+      [
+        "-c", "if [ -t 2 ]; then tty <&2 2>/dev/null || echo true; else exit 1; fi",
+      ][:],
+      stdin=Empty,
+      stdout=Collect,
+      stderr=Inherit,
+      accepted_exit_code=fn(_) { true },
+    ) catch {
+      _ => return None
+    }
+    if res.exit_code != 0 {
+      return None
+    }
+    let s = os_bytes_to_string(res.stdout_binary())
+    let mut end = s.length()
+    while end > 0 && (s[end - 1] == '\n' || s[end - 1] == '\r') {
+      end -= 1
+    }
+    let name = str_slice(s, 0, end)
+    Some(if name.length() > 0 { name } else { "true" })
   }
 }
 

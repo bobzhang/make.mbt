@@ -1208,38 +1208,118 @@ async fn remake_file(file : File) -> Unit {
 }
 
 ///|
-/// Format floating-point seconds into the future matching remake.c:1562-1565.
-fn format_skew_seconds(from_now : Double) -> String {
-  if from_now >= 100.0 {
-    from_now.to_uint64().to_string()
-    // %.2g approximation for positive numbers < 100.0
-  } else if from_now >= 10.0 {
-    let r = (from_now + 0.5).to_int()
-    r.to_string()
-  } else if from_now >= 1.0 {
-    let tenths = (from_now * 10.0 + 0.5).to_int()
-    let whole = tenths / 10
-    let frac = tenths % 10
-    if frac == 0 {
-      whole.to_string()
-    } else {
-      "\{whole}.\{frac}"
+/// Format a finite Double like C's `printf("%.*g", prec, v)` (1 <= prec <= 15).
+pub fn format_printf_g(v_in : Double, prec_in : Int32) -> String {
+  let prec = if prec_in < 1 { 1 } else if prec_in > 15 { 15 } else { prec_in }
+  if v_in.is_nan() {
+    return "nan"
+  }
+  if v_in.is_inf() {
+    return if v_in < 0.0 { "-inf" } else { "inf" }
+  }
+  if v_in == 0.0 {
+    return "0"
+  }
+  let neg = v_in < 0.0
+  let mut m = if neg { -v_in } else { v_in }
+  let mut exp : Int32 = 0
+  while m >= 1.0e16 {
+    m /= 1.0e16
+    exp += 16
+  }
+  while m >= 10.0 {
+    m /= 10.0
+    exp += 1
+  }
+  while m < 1.0e-15 {
+    m *= 1.0e16
+    exp -= 16
+  }
+  while m < 1.0 {
+    m *= 10.0
+    exp -= 1
+  }
+  let mut scale = 1.0
+  let mut limit : Int64 = 10L
+  for _i = 1; _i < prec; _i = _i + 1 {
+    scale *= 10.0
+    limit *= 10L
+  }
+  let mut digits = (m * scale + 0.5).to_int64()
+  if digits >= limit {
+    digits = digits / 10L
+    exp += 1
+  }
+  // Convert `digits` to a `prec`-character decimal string.
+  let ds_raw = digits.to_string()
+  let ds = if ds_raw.length() < prec {
+    let pad = StringBuilder(capacity=prec)
+    for _k = ds_raw.length(); _k < prec; _k = _k + 1 {
+      pad.write_char('0')
     }
+    pad.write_string(ds_raw)
+    pad.to_string()
   } else {
-    let hundredths = (from_now * 100.0 + 0.5).to_int()
-    if hundredths == 0 {
-      "0"
-    } else if hundredths >= 100 {
-      "1"
-    } else {
-      let d1 = hundredths / 10
-      let d2 = hundredths % 10
-      if d2 == 0 {
-        "0.\{d1}"
-      } else {
-        "0.\{d1}\{d2}"
-      }
+    ds_raw
+  }
+  let mut tlen = ds.length()
+  while tlen > 1 && ds[tlen - 1] == '0' {
+    tlen -= 1
+  }
+  let trimmed = str_slice(ds, 0, tlen)
+  let sb = StringBuilder()
+  if neg {
+    sb.write_char('-')
+  }
+  if exp < -4 || exp >= prec {
+    // Scientific notation: d[.ddd]e[+-]dd
+    sb.write_substring(trimmed, 0, 1)
+    if trimmed.length() > 1 {
+      sb.write_char('.')
+      sb.write_substring(trimmed, 1, trimmed.length() - 1)
     }
+    sb.write_char('e')
+    let abs_exp = if exp < 0 {
+      sb.write_char('-')
+      -exp
+    } else {
+      sb.write_char('+')
+      exp
+    }
+    if abs_exp < 10 {
+      sb.write_char('0')
+    }
+    sb.write_string(abs_exp.to_string())
+  } else if exp < 0 {
+    // Fixed notation < 1: 0.00...digits
+    sb.write_string("0.")
+    for _z = 0; _z < -exp - 1; _z = _z + 1 {
+      sb.write_char('0')
+    }
+    sb.write_string(trimmed)
+  } else {
+    let int_digits = exp + 1
+    if trimmed.length() <= int_digits {
+      sb.write_string(trimmed)
+      for _z = trimmed.length(); _z < int_digits; _z = _z + 1 {
+        sb.write_char('0')
+      }
+    } else {
+      sb.write_substring(trimmed, 0, int_digits)
+      sb.write_char('.')
+      sb.write_substring(trimmed, int_digits, trimmed.length() - int_digits)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Format floating-point seconds into the future matching remake.c:1562-1565.
+pub fn format_skew_seconds(from_now : Double) -> String {
+  if from_now >= 100.0 && from_now < 18446744073709551615.0 {
+    from_now.to_uint64().to_string()
+  } else {
+    format_printf_g(from_now, 2)
   }
 }
 
@@ -1379,27 +1459,36 @@ pub async fn f_mtime(file_in : File, search : Bool) -> UInt64 {
 ///|
 /// C: name_mtime() in remake.c
 pub async fn name_mtime(name : String) -> UInt64 {
-  let mut mtime : UInt64 = match os_stat_mtime(name, follow_symlink=true) {
-    Some((sec, nsec)) => file_timestamp_cons(Some(name), sec, nsec)
-    None => NONEXISTENT_MTIME
+  let mut mtime : UInt64 = match
+    os_stat_mtime_result(name, follow_symlink=true) {
+    Ok(Some((sec, nsec))) => file_timestamp_cons(Some(name), sec, nsec)
+    Ok(None) => NONEXISTENT_MTIME
+    Err(emsg) => {
+      perror_with_name("stat: ", name, emsg)
+      return NONEXISTENT_MTIME
+    }
   }
 
   if check_symlink_flag.val {
     let mut cur = name
     for _hop = 0; _hop < 40; _hop = _hop + 1 {
-      match os_file_kind(cur, follow_symlink=false) {
-        Some(@xfs.SymLink) => {
-          match os_stat_mtime(cur, follow_symlink=false) {
-            Some((sec, nsec)) => {
+      match os_file_kind_result(cur, follow_symlink=false) {
+        Ok(Some(@afs.SymLink)) => {
+          match os_stat_mtime_result(cur, follow_symlink=false) {
+            Ok(Some((sec, nsec))) => {
               let ltime = file_timestamp_cons(Some(cur), sec, nsec)
               if ltime > mtime {
                 mtime = ltime
               }
             }
-            None => break
+            Ok(None) => break
+            Err(emsg) => {
+              perror_with_name("lstat: ", cur, emsg)
+              break
+            }
           }
-          match os_readlink(cur) {
-            Some(target) =>
+          match os_readlink_result(cur) {
+            Ok(target) =>
               if target.length() == 0 {
                 break
               } else if target[0] == '/' {
@@ -1412,10 +1501,17 @@ pub async fn name_mtime(name : String) -> UInt64 {
                   str_slice(cur, 0, slash + 1) + target
                 }
               }
-            None => break
+            Err(emsg) => {
+              perror_with_name("readlink: ", cur, emsg)
+              break
+            }
           }
         }
-        _ => break
+        Ok(_) => break
+        Err(emsg) => {
+          perror_with_name("lstat: ", cur, emsg)
+          break
+        }
       }
     }
   }

@@ -2,9 +2,6 @@
 // (port of main.c / getopt.c / getopt1.c).
 
 ///|
-const INVALID_JOB_SLOTS : Int32 = -1
-
-///|
 const OPT_DEBUG : Int32 = 128
 
 ///|
@@ -113,7 +110,7 @@ let keep_going_origin : Ref[VariableOrigin] = { val: ODefault, }
 let print_directory_origin : Ref[VariableOrigin] = { val: ODefault, }
 
 ///|
-let arg_job_slots : Ref[Int32] = { val: INVALID_JOB_SLOTS, }
+let arg_job_slots : Ref[UInt32?] = { val: None, }
 
 ///|
 let max_load_average : Ref[Double] = { val: -1.0, }
@@ -202,7 +199,7 @@ fn reset_main_globals() -> Unit {
   silent_origin.val = ODefault
   keep_going_origin.val = ODefault
   print_directory_origin.val = ODefault
-  arg_job_slots.val = INVALID_JOB_SLOTS
+  arg_job_slots.val = None
   max_load_average.val = -1.0
   output_sync_option.val = None
   sync_mutex.val = None
@@ -825,8 +822,8 @@ async fn decode_output_sync_flags() -> Unit {
 }
 
 ///|
-/// C: atof() approximation for `-l` load-average option.
-fn parse_load_double(s : String) -> Double {
+/// C: atof() for `-l` load-average option (supports optional sign, decimal, and [eE][+-]?digits).
+pub fn parse_load_double(s : String) -> Double {
   let len = s.length()
   let mut i = 0
   while i < len && is_space(s[i].to_int()) {
@@ -838,7 +835,9 @@ fn parse_load_double(s : String) -> Double {
     i += 1
   }
   let mut val = 0.0
+  let mut has_digits = false
   while i < len && is_digit(s[i].to_int()) {
+    has_digits = true
     val = val * 10.0 + (s[i].to_int() - '0'.to_int()).to_double()
     i += 1
   }
@@ -846,9 +845,44 @@ fn parse_load_double(s : String) -> Double {
     i += 1
     let mut factor = 0.1
     while i < len && is_digit(s[i].to_int()) {
+      has_digits = true
       val += (s[i].to_int() - '0'.to_int()).to_double() * factor
       factor *= 0.1
       i += 1
+    }
+  }
+  if has_digits && i < len && (s[i] == 'e' || s[i] == 'E') {
+    let mut j = i + 1
+    let mut exp_neg = false
+    if j < len && (s[j] == '-' || s[j] == '+') {
+      exp_neg = s[j] == '-'
+      j += 1
+    }
+    let mut exp_digits = false
+    let mut exp_val = 0
+    while j < len && is_digit(s[j].to_int()) {
+      exp_digits = true
+      if exp_val < 10000 {
+        exp_val = exp_val * 10 + (s[j].to_int() - '0'.to_int())
+      }
+      j += 1
+    }
+    if exp_digits {
+      let mut p10 = 1.0
+      let mut base = 10.0
+      let mut e = exp_val
+      while e > 0 {
+        if (e & 1) != 0 {
+          p10 *= base
+        }
+        base *= base
+        e = e >> 1
+      }
+      if exp_neg {
+        val /= p10
+      } else {
+        val *= p10
+      }
     }
   }
   if neg {
@@ -860,13 +894,42 @@ fn parse_load_double(s : String) -> Double {
 
 ///|
 /// Format Double compactly like printf("%g") for MAKEFLAGS `-l`.
-fn format_load_double(v : Double) -> String {
-  let iv = v.to_int()
-  if iv.to_double() == v {
-    iv.to_string()
-  } else {
-    v.to_string()
+pub fn format_load_double(v : Double) -> String {
+  format_printf_g(v, 6)
+}
+
+///|
+/// Check whether `--jobserver-auth` matches POSIX pipe format `"<int>,<int>"` (sscanf "%d,%d").
+fn is_valid_jobserver_pipe_auth(auth : String) -> Bool {
+  let len = auth.length()
+  let mut i = 0
+  while i < len && is_space(auth[i].to_int()) {
+    i += 1
   }
+  if i < len && (auth[i] == '-' || auth[i] == '+') {
+    i += 1
+  }
+  let mut d1 = false
+  while i < len && is_digit(auth[i].to_int()) {
+    d1 = true
+    i += 1
+  }
+  if !d1 || i >= len || auth[i] != ',' {
+    return false
+  }
+  i += 1
+  while i < len && is_space(auth[i].to_int()) {
+    i += 1
+  }
+  if i < len && (auth[i] == '-' || auth[i] == '+') {
+    i += 1
+  }
+  let mut d2 = false
+  while i < len && is_digit(auth[i].to_int()) {
+    d2 = true
+    i += 1
+  }
+  d2
 }
 
 ///|
@@ -1200,9 +1263,7 @@ async fn decode_switches(argv : Array[String], origin : VariableOrigin) -> Unit 
           match chosen {
             None => {
               if opterr {
-                os_write_stderr(
-                  "\{argv0}: unrecognized option '--\{opt_name}'\n",
-                )
+                os_write_stderr("\{argv0}: unrecognized option '\{arg}'\n")
               }
               optind += 1
               c = '?'.to_int()
@@ -1407,7 +1468,7 @@ async fn decode_switches(argv : Array[String], origin : VariableOrigin) -> Unit 
               let mut pos_arg = coptarg
               if pos_arg is None && optind < argc {
                 let next_s = argv[optind]
-                let mut all_digits = next_s.length() > 0
+                let mut all_digits = true
                 for k = 0; k < next_s.length(); k = k + 1 {
                   if !is_digit(next_s[k].to_int()) {
                     all_digits = false
@@ -1430,12 +1491,12 @@ async fn decode_switches(argv : Array[String], origin : VariableOrigin) -> Unit 
                       )
                       bad = true
                     } else {
-                      arg_job_slots.val = v.reinterpret_as_int()
+                      arg_job_slots.val = Some(v)
                       set_switch_origin(cs.c, origin)
                     }
                   }
                   None => {
-                    arg_job_slots.val = 0 // inf_jobs
+                    arg_job_slots.val = Some(0U) // inf_jobs
                     set_switch_origin(cs.c, origin)
                   }
                 }
@@ -1615,14 +1676,17 @@ pub async fn define_makeflags(makefile : Bool) -> Variable {
             append_opt_prefix(sb, cs)
           }
         SwPosInt =>
-          if arg_job_slots.val != INVALID_JOB_SLOTS {
-            append_opt_prefix(sb, cs)
-            if arg_job_slots.val != 0 {
-              if !is_short_option(cs.c) {
-                sb.write_char('=')
+          match arg_job_slots.val {
+            Some(slots) => {
+              append_opt_prefix(sb, cs)
+              if slots != 0U {
+                if !is_short_option(cs.c) {
+                  sb.write_char('=')
+                }
+                sb.write_string(slots.to_string())
               }
-              sb.write_string(arg_job_slots.val.to_string())
             }
+            None => ()
           }
         SwFloat =>
           if max_load_average.val != -1.0 {
@@ -1967,7 +2031,7 @@ async fn run_make_main_inner(
 
   // Parse CLI arguments (main.c:1611-1620).
   let env_slots = arg_job_slots.val
-  arg_job_slots.val = INVALID_JOB_SLOTS
+  arg_job_slots.val = None
 
   let full_argv : Array[String] = Array(capacity=cli_args.length() + 1)
   full_argv.push(argv0)
@@ -1976,7 +2040,7 @@ async fn run_make_main_inner(
   }
   decode_switches(full_argv, OCommand)
   let argv_slots = arg_job_slots.val
-  if arg_job_slots.val == INVALID_JOB_SLOTS {
+  if arg_job_slots.val is None {
     arg_job_slots.val = env_slots
   }
 
@@ -1995,6 +2059,26 @@ async fn run_make_main_inner(
       shuffle_mode_opt.val = shuffle_get_mode()
     }
     None => ()
+  }
+
+  // Set MAKE_TERMOUT / MAKE_TERMERR if stdout/stderr is a TTY (main.c:1656-1671).
+  if lookup_variable("MAKE_TERMOUT") is None {
+    match os_isatty_name(1) {
+      Some(tty) => {
+        let v = define_variable("MAKE_TERMOUT", tty, ODefault, false)
+        v.export_mode = VExport
+      }
+      None => ()
+    }
+  }
+  if lookup_variable("MAKE_TERMERR") is None {
+    match os_isatty_name(2) {
+      Some(tty) => {
+        let v = define_variable("MAKE_TERMERR", tty, ODefault, false)
+        v.export_mode = VExport
+      }
+      None => ()
+    }
   }
 
   // Update make_sync after CLI switches (main.c:1674-1681).
@@ -2067,20 +2151,30 @@ async fn run_make_main_inner(
 
   // Validate jobserver_auth if passed from an external parent make (main.c:1827-1851).
   // Cross-process jobserver is not supported; follow GNU's unavailable-jobserver paths.
-  if jobserver_auth.val is Some(_) {
-    if argv_slots == INVALID_JOB_SLOTS {
-      error(
-        None,
-        "warning: jobserver unavailable: using -j1 (add '+' to parent make rule)",
-      )
-      arg_job_slots.val = 1
-    } else if restarts == 0U && argv_slots != 1 {
-      error(
-        None,
-        "warning: -j\{argv_slots} forced in submake: resetting jobserver mode",
-      )
+  match jobserver_auth.val {
+    Some(auth) => {
+      if !auth.has_prefix("fifo:") && !is_valid_jobserver_pipe_auth(auth) {
+        error(None, "invalid --jobserver-auth string '\{auth}'")
+      }
+      match argv_slots {
+        None => {
+          error(
+            None,
+            "warning: jobserver unavailable: using -j1 (add '+' to parent make rule)",
+          )
+          arg_job_slots.val = Some(1U)
+        }
+        Some(slots) =>
+          if restarts == 0U && slots != 1U {
+            error(
+              None,
+              "warning: -j\{slots} forced in submake: resetting jobserver mode",
+            )
+          }
+      }
+      jobserver_auth.val = None
     }
-    jobserver_auth.val = None
+    None => ()
   }
 
   // Define MAKE_COMMAND and MAKE (main.c:1864-1866).
@@ -2203,12 +2297,12 @@ async fn run_make_main_inner(
   }
   let mut read_mfs = read_all_makefiles(mf_list)
 
-  arg_job_slots.val = INVALID_JOB_SLOTS
+  arg_job_slots.val = None
   decode_env_switches(GNUMAKEFLAGS_NAME, OEnv)
   let _ = define_variable(GNUMAKEFLAGS_NAME, "", OOverride, false)
   decode_env_switches(MAKEFLAGS_NAME, OEnv)
 
-  if arg_job_slots.val == INVALID_JOB_SLOTS || argv_slots != INVALID_JOB_SLOTS {
+  if arg_job_slots.val is None || argv_slots is Some(_) {
     arg_job_slots.val = old_arg_job_slots
   }
 
@@ -2225,10 +2319,33 @@ async fn run_make_main_inner(
 
   // Final job slots configuration (main.c:2162-2167).
   // job_slots = 0 for unlimited (-j), 1 for serial, >1 for bounded parallelism.
-  job_slots.val = if arg_job_slots.val == INVALID_JOB_SLOTS {
-    1U
-  } else {
-    arg_job_slots.val.reinterpret_as_uint()
+  job_slots.val = match arg_job_slots.val {
+    None => 1U
+    Some(s) => s
+  }
+
+  // Validate --jobserver-style (posixos.c:193-194).
+  match jobserver_style.val {
+    Some(style) =>
+      if style != "fifo" && style != "pipe" {
+        fatal(None, "unknown jobserver auth style '\{style}'")
+      }
+    None => ()
+  }
+
+  // Validate --sync-mutex (posixos.c:683-687).
+  match sync_mutex.val {
+    Some(mutex) =>
+      if !mutex.has_prefix("fnm:") {
+        error(None, "invalid --sync-mutex string '\{mutex}'")
+        sync_mutex.val = None
+        if syncing {
+          output_unset()
+          output_close(make_sync)
+          syncing = false
+        }
+      }
+    None => ()
   }
 
   // Disable output-sync for non-parallel builds (main.c:2207-2213).
@@ -2507,13 +2624,7 @@ async fn run_make_main_inner(
           let f_opt : File? = match lookup_file(p) {
             Some(f) => Some(f)
             None => {
-              let (ns, _) = parse_file_seq_ns(
-                p,
-                0,
-                MAP_NUL,
-                None,
-                PARSEFS_NOSTRIP | PARSEFS_NOAR | PARSEFS_NOGLOB,
-              )
+              let (ns, _) = parse_file_seq_ns(p, 0, MAP_NUL, None, PARSEFS_NONE)
               match ns {
                 None => None
                 Some(first) => {

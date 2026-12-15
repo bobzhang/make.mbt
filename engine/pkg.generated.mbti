@@ -6,7 +6,6 @@ import {
   "moonbitlang/core/async/aqueue",
   "moonbitlang/core/debug",
   "moonbitlang/core/ref",
-  "moonbitlang/x/fs",
 }
 
 // Values
@@ -374,9 +373,15 @@ pub fn format_commands(Commands) -> String
 
 pub fn format_file_data_base() -> String
 
+pub fn format_load_double(Double) -> String
+
 pub fn format_prereqs(Dep?) -> String
 
+pub fn format_printf_g(Double, Int32) -> String
+
 pub fn format_rule_data_base() -> String
+
+pub fn format_skew_seconds(Double) -> String
 
 pub fn format_variable_data_base() -> String
 
@@ -552,7 +557,9 @@ pub fn os_error_message(Error) -> String
 
 pub fn[T] os_exit(Int32) -> T
 
-pub fn os_file_kind(String, follow_symlink? : Bool) -> @fs.FileKind?
+pub fn os_file_kind(String, follow_symlink? : Bool) -> @moonbitlang/x/fs.FileKind?
+
+pub async fn os_file_kind_result(String, follow_symlink? : Bool) -> Result[@moonbitlang/core/async/fs.FileKind?, String]
 
 pub fn os_get_cwd() -> String
 
@@ -566,9 +573,13 @@ pub fn os_is_dir(String) -> Bool
 
 pub fn os_is_exec_format_error(Error) -> Bool
 
+pub fn os_is_fatal_fopen_error(Error) -> Bool
+
 pub fn os_is_file(String) -> Bool
 
 pub fn os_is_not_found(Error) -> Bool
+
+pub async fn os_isatty_name(Int32) -> String?
 
 pub async fn os_open_and_read_text(String) -> (OpenReadFile, String)
 
@@ -588,6 +599,8 @@ pub async fn os_read_stdin_bytes() -> Bytes
 
 pub async fn os_readlink(String) -> String?
 
+pub async fn os_readlink_result(String) -> Result[String, String]
+
 pub async fn os_realpath(String) -> String?
 
 pub fn os_remove_file(String) -> Unit raise
@@ -604,9 +617,11 @@ pub fn os_set_cwd(String) -> Unit
 
 pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult], Int32, String, Array[String], Map[String, String], Bool, Bool, combine_stderr? : Bool, cwd? : String) -> Int32
 
-pub fn os_stat_identity(String) -> @fs.FileIdentity?
+pub fn os_stat_identity(String) -> @moonbitlang/x/fs.FileIdentity?
 
 pub fn os_stat_mtime(String, follow_symlink? : Bool) -> (Int64, Int32)?
+
+pub async fn os_stat_mtime_result(String, follow_symlink? : Bool) -> Result[(Int64, Int32)?, String]
 
 pub fn os_string_to_bytes(String) -> Bytes
 
@@ -651,6 +666,8 @@ pub async fn parse_file_seq(String, Int32, Int32, String?, Int32) -> (Dep?, Int3
 pub async fn parse_file_seq_deps(String, Int32, Int32, String?, Int32) -> (Dep?, Int32)
 
 pub async fn parse_file_seq_ns(String, Int32, Int32, String?, Int32) -> (Nameseq?, Int32)
+
+pub fn parse_load_double(String) -> Double
 
 pub fn parse_variable_definition(String) -> ParsedVarDef?
 
@@ -823,6 +840,10 @@ pub async fn string_glob(String) -> String
 pub fn strip_whitespace_bounds(String) -> (Int32, Int32)
 
 pub fn strsignal_name(Int32) -> String
+
+pub fn strsignal_name_darwin(Int32) -> String
+
+pub fn strsignal_name_linux(Int32) -> String
 
 pub fn subst_expand(StringBuilder, String, String, String, Bool) -> Unit
 

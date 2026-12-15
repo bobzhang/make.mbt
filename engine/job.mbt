@@ -77,6 +77,7 @@ priv struct Child {
   mut pid : Int32
   mut noerror : Bool
   mut good_stdin : Bool
+  mut deleted : Bool
   mut recursive : Bool
   mut jobslot : Bool
   dontcare : Bool
@@ -1177,6 +1178,7 @@ async fn start_job_command(child : Child) -> Unit {
       }
     }
 
+    child.deleted = false
     child.pid = spawn_argv_async(child, argv_arr, env)
     if child.pid >= 0 {
       job_counter.val += 1U
@@ -1401,7 +1403,7 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
         UsQuestion
       }
       if exit_sig != 0 || delete_on_error_enabled() {
-        delete_file_targets(c.file)
+        delete_child_targets(c)
       }
     } else {
       if child_failed != 0 {
@@ -1422,7 +1424,7 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
           }
         }
         if c.file.update_status != UsSuccess {
-          delete_file_targets(c.file)
+          delete_child_targets(c)
         }
       } else {
         c.file.update_status = UsSuccess
@@ -1460,6 +1462,16 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
 }
 
 ///|
+/// C: delete_child_targets() in commands.c
+async fn delete_child_targets(child : Child) -> Unit {
+  if child.deleted || child.pid < 0 {
+    return
+  }
+  delete_file_targets(child.file)
+  child.deleted = true
+}
+
+///|
 /// Clean up live children on fatal signal (SIGTERM/SIGINT/SIGHUP) when cancelled.
 pub async fn fatal_signal_cleanup_children(sig : Int32) -> Unit {
   let mut cur = children_head.val
@@ -1468,7 +1480,7 @@ pub async fn fatal_signal_cleanup_children(sig : Int32) -> Unit {
       child_error(c, 0, sig, false, false)
     }
     output_dump(c.output)
-    delete_file_targets(c.file)
+    delete_child_targets(c)
     cur = c.next
   }
   children_head.val = None
@@ -1504,6 +1516,7 @@ pub async fn new_job(file : File) -> Unit {
     pid: 0,
     noerror: false,
     good_stdin: false,
+    deleted: false,
     recursive: false,
     jobslot: false,
     dontcare: file.dontcare,

@@ -367,12 +367,12 @@ pub async fn delete_target(file : File, on_behalf_of : String?) -> Unit {
         Some(who) =>
           error(
             None,
-            "*** [\{who}] Archive member '\{file.name}' may be bogus; not deleted",
+            "*** [\{who}] archive member '\{file.name}' may be bogus; not deleted",
           )
         None =>
           error(
             None,
-            "*** Archive member '\{file.name}' may be bogus; not deleted",
+            "*** archive member '\{file.name}' may be bogus; not deleted",
           )
       }
     }
@@ -404,7 +404,7 @@ pub async fn delete_target(file : File, on_behalf_of : String?) -> Unit {
 }
 
 ///|
-/// C: delete_child_targets() helper in commands.c (file-based helper for WP2; Job/Child integrated in WP3).
+/// Delete target and its `also_make` siblings (called by `delete_child_targets` in job.mbt).
 pub async fn delete_file_targets(file : File) -> Unit {
   delete_target(file, None)
   let mut d = file.also_make

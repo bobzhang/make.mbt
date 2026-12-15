@@ -1756,7 +1756,7 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
   let mut was_not_found = false
 
   if eval_makefile_depth.val >= MAX_MAKEFILE_DEPTH {
-    err_msg = Some("Too many open files")
+    fatal(reading_file.val, "Too many open files")
   } else {
     try {
       let (fh, txt) = os_open_and_read_text(filename)
@@ -1764,7 +1764,11 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
       content_opt = Some(txt)
     } catch {
       err => {
-        err_msg = Some(os_error_message(err))
+        let emsg = os_error_message(err)
+        if os_is_fatal_fopen_error(err) {
+          fatal(reading_file.val, emsg)
+        }
+        err_msg = Some(emsg)
         was_not_found = os_is_not_found(err)
       }
     }
@@ -1785,12 +1789,17 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
           err_msg = None
           break
         } catch {
-          err =>
+          err => {
+            let emsg = os_error_message(err)
+            if os_is_fatal_fopen_error(err) {
+              fatal(reading_file.val, emsg)
+            }
             if !os_is_not_found(err) {
               filename = included
-              err_msg = Some(os_error_message(err))
+              err_msg = Some(emsg)
               break
             }
+          }
         }
       }
     }

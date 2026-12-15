@@ -197,3 +197,76 @@ async test "shell: ! negation, POSIX builtins, SHELL with flags, and .ONESHELL f
   assert_eq(stripped_slow, Some("echo a\necho b"))
   @engine.one_shell.val = false
 }
+
+///|
+test "parity: format_printf_g, format_skew_seconds, parse/format_load_double, signame (P1-9, P1-13)" {
+  // P1-13 format_skew_seconds (%.2g below 100, %lu at/above 100)
+  assert_eq(@engine.format_skew_seconds(0.0045), "0.0045")
+  assert_eq(@engine.format_skew_seconds(0.056), "0.056")
+  assert_eq(@engine.format_skew_seconds(99.6), "1e+02")
+  assert_eq(@engine.format_skew_seconds(1.5), "1.5")
+  assert_eq(@engine.format_skew_seconds(12.3), "12")
+  assert_eq(@engine.format_skew_seconds(123.4), "123")
+  assert_eq(@engine.format_printf_g(0.000045, 2), "4.5e-05")
+  // P1-9 load average scientific notation + %g formatting
+  assert_eq(@engine.parse_load_double("1e2"), 100.0)
+  assert_eq(@engine.parse_load_double("5e-1"), 0.5)
+  assert_eq(@engine.parse_load_double("2.5E+1"), 25.0)
+  assert_eq(@engine.format_load_double(100.0), "100")
+  assert_eq(@engine.format_load_double(0.5), "0.5")
+  assert_eq(@engine.format_load_double(1.5), "1.5")
+  assert_eq(@engine.format_load_double(1000000.0), "1e+06")
+  // P1-13 Darwin vs Linux signal tables
+  assert_eq(@engine.strsignal_name_darwin(7), "EMT trap")
+  assert_eq(@engine.strsignal_name_darwin(10), "Bus error")
+  assert_eq(@engine.strsignal_name_darwin(30), "User defined signal 1")
+  assert_eq(@engine.strsignal_name_linux(7), "Bus error")
+  assert_eq(@engine.strsignal_name_linux(10), "User defined signal 1")
+  assert_eq(@engine.strsignal_name_linux(12), "User defined signal 2")
+  assert_eq(@engine.strsignal_name_linux(17), "Child exited")
+  assert_eq(@engine.strsignal_name_linux(31), "Bad system call")
+}
+
+///|
+async test "remake: name_mtime reports ELOOP stat error on -L circular symlink (P1-5)" {
+  @engine.reset_globals()
+  let base = "/tmp/mbt_make_test_p1_5_eloop"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  defer @engine.os_remove_recursive(base)
+  @afs.symlink(target="loop_b", base + "/loop_a")
+  @afs.symlink(target="loop_a", base + "/loop_b")
+  @engine.os_chdir_logical(base)
+  @engine.check_symlink_flag.val = true
+  @engine.start_output_capture()
+  let mt = @engine.name_mtime("loop_a")
+  let (_, err_out) = @engine.stop_output_capture()
+  assert_eq(mt, @engine.NONEXISTENT_MTIME)
+  assert_true(err_out.contains("stat: loop_a:"))
+}
+
+///|
+async test "read: -include self-recursion immediately fatals with Too many open files (P1-2)" {
+  @engine.reset_globals()
+  let base = "/tmp/mbt_make_test_p1_2_inc"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  defer @engine.os_remove_recursive(base)
+  @engine.os_write_file_text(
+    base + "/Makefile",
+    "-include $(lastword $(MAKEFILE_LIST))\nX := 1\n",
+  )
+  @engine.os_chdir_logical(base)
+  @engine.start_output_capture()
+  let mut fatal_code : Int32? = None
+  let _ = @engine.eval_makefile("Makefile", 0) catch {
+    @engine.MakeExit(c) => {
+      fatal_code = Some(c)
+      @engine.GoalDep::new()
+    }
+    err => raise err
+  }
+  let (_, err_out) = @engine.stop_output_capture()
+  assert_eq(fatal_code, Some(2))
+  assert_true(err_out.contains("*** Too many open files.  Stop."))
+}
