@@ -84,6 +84,12 @@ let wait_prereq_warned : Ref[Bool] = { val: false, }
 let wait_cmd_warned : Ref[Bool] = { val: false, }
 
 ///|
+let eval_makefile_depth : Ref[Int32] = { val: 0, }
+
+///|
+const MAX_MAKEFILE_DEPTH : Int32 = 512
+
+///|
 /// Reset read.mbt globals and wire eval_buffer_hook (called by reset_globals).
 pub fn reset_read_globals() -> Unit {
   conditionals.val = Conditionals::new()
@@ -91,6 +97,7 @@ pub fn reset_read_globals() -> Unit {
   read_files.val = None
   wait_prereq_warned.val = false
   wait_cmd_warned.val = false
+  eval_makefile_depth.val = 0
   eval_buffer_hook.val = Some(eval_buffer)
 }
 
@@ -1744,41 +1751,54 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
   }
 
   let mut content_opt : String? = None
+  let mut open_handle : OpenReadFile? = None
   let mut err_msg : String? = None
   let mut was_not_found = false
 
-  try {
-    content_opt = Some(os_read_file_text(filename))
-  } catch {
-    err => {
-      err_msg = Some(os_error_message(err))
-      was_not_found = os_is_not_found(err)
+  if eval_makefile_depth.val >= MAX_MAKEFILE_DEPTH {
+    err_msg = Some("Too many open files")
+  } else {
+    try {
+      let (fh, txt) = os_open_and_read_text(filename)
+      open_handle = Some(fh)
+      content_opt = Some(txt)
+    } catch {
+      err => {
+        err_msg = Some(os_error_message(err))
+        was_not_found = os_is_not_found(err)
+      }
     }
-  }
 
-  // Search include_directories if not found and RM_INCLUDED is set.
-  if content_opt is None &&
-    was_not_found &&
-    (flags & RM_INCLUDED) != 0 &&
-    filename.length() > 0 &&
-    !is_dirsep(filename[0].to_int()) {
-    for dir in include_directories.val {
-      let included = dir + "/" + filename
-      try {
-        content_opt = Some(os_read_file_text(included))
-        filename = included
-        err_msg = None
-        break
-      } catch {
-        err =>
-          if !os_is_not_found(err) {
-            filename = included
-            err_msg = Some(os_error_message(err))
-            break
-          }
+    // Search include_directories if not found and RM_INCLUDED is set.
+    if content_opt is None &&
+      was_not_found &&
+      (flags & RM_INCLUDED) != 0 &&
+      filename.length() > 0 &&
+      !is_dirsep(filename[0].to_int()) {
+      for dir in include_directories.val {
+        let included = dir + "/" + filename
+        try {
+          let (fh, txt) = os_open_and_read_text(included)
+          open_handle = Some(fh)
+          content_opt = Some(txt)
+          filename = included
+          err_msg = None
+          break
+        } catch {
+          err =>
+            if !os_is_not_found(err) {
+              filename = included
+              err_msg = Some(os_error_message(err))
+              break
+            }
+        }
       }
     }
   }
+  defer (match open_handle {
+    Some(fh) => fh.close()
+    None => ()
+  })
 
   let f = match lookup_file(filename) {
     Some(existing) => existing
@@ -1817,7 +1837,9 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
       )
       let curfile = reading_file.val
       reading_file.val = Some(ebuf.floc)
+      eval_makefile_depth.val += 1
       defer {
+        eval_makefile_depth.val -= 1
         reading_file.val = curfile
       }
       eval_ebuffer(ebuf, (flags & RM_NO_DEFAULT_GOAL) == 0)

@@ -247,6 +247,52 @@ pub fn os_read_dir(path : String) -> Array[String]? {
 }
 
 ///|
+/// Opaque open read-only file handle (kept open across eval_makefile to match GNU fopen semantics).
+pub struct OpenReadFile {
+  priv file : @afs.File
+}
+
+///|
+pub fn OpenReadFile::close(self : OpenReadFile) -> Unit {
+  self.file.close()
+}
+
+///|
+/// Open a file read-only and read all its text while keeping the fd open until caller closes it.
+pub async fn os_open_and_read_text(path : String) -> (OpenReadFile, String) {
+  let f = @afs.open(os_resolve_path(path), mode=ReadOnly)
+  errdefer f.close()
+  let txt = f.text.read_all()
+  ({ file: f, }, txt)
+}
+
+///|
+/// Read a single-hop symlink target via `/usr/bin/readlink` (used only when `-L` encounters a symlink).
+pub async fn os_readlink(path : String) -> String? {
+  let resolved = os_resolve_path(path)
+  let res = @process.run(
+    "/usr/bin/readlink",
+    [resolved][:],
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Discard,
+    accepted_exit_code=fn(_) { true },
+  ) catch {
+    _ => return None
+  }
+  if res.exit_code != 0 {
+    return None
+  }
+  let raw = res.stdout_text() catch { _ => return None }
+  let len = raw.length()
+  if len > 0 && raw[len - 1] == '\n' {
+    Some(str_slice(raw, 0, len - 1))
+  } else {
+    Some(raw)
+  }
+}
+
+///|
 /// Read entire file as UTF-8 string (async, uses @afs for accurate OsError).
 pub async fn os_read_file_text(path : String) -> String {
   @afs.read_text(os_resolve_path(path))

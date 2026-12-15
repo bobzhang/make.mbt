@@ -1385,18 +1385,38 @@ pub async fn name_mtime(name : String) -> UInt64 {
   }
 
   if check_symlink_flag.val {
-    match os_file_kind(name, follow_symlink=false) {
-      Some(@xfs.SymLink) =>
-        match os_stat_mtime(name, follow_symlink=false) {
-          Some((sec, nsec)) => {
-            let ltime = file_timestamp_cons(Some(name), sec, nsec)
-            if ltime > mtime {
-              mtime = ltime
+    let mut cur = name
+    for _hop = 0; _hop < 40; _hop = _hop + 1 {
+      match os_file_kind(cur, follow_symlink=false) {
+        Some(@xfs.SymLink) => {
+          match os_stat_mtime(cur, follow_symlink=false) {
+            Some((sec, nsec)) => {
+              let ltime = file_timestamp_cons(Some(cur), sec, nsec)
+              if ltime > mtime {
+                mtime = ltime
+              }
             }
+            None => break
           }
-          None => ()
+          match os_readlink(cur) {
+            Some(target) =>
+              if target.length() == 0 {
+                break
+              } else if target[0] == '/' {
+                cur = target
+              } else {
+                let slash = str_rindex_char(cur, '/'.to_int())
+                cur = if slash < 0 {
+                  target
+                } else {
+                  str_slice(cur, 0, slash + 1) + target
+                }
+              }
+            None => break
+          }
         }
-      _ => ()
+        _ => break
+      }
     }
   }
 

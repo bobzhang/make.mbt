@@ -1255,7 +1255,9 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
             )
             lc = c.next
           }
-          let ev = q.get() catch { _ => return }
+          let ev = q.get() catch {
+            err => if @async.is_being_cancelled() { raise err } else { return }
+          }
           Some(ev)
         } else {
           let ev = q.try_get() catch { _ => None }
@@ -1415,6 +1417,22 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
     // Only block for one child.
     block = false
   }
+}
+
+///|
+/// Clean up live children on fatal signal (SIGTERM/SIGINT/SIGHUP) when cancelled.
+pub async fn fatal_signal_cleanup_children(sig : Int32) -> Unit {
+  let mut cur = children_head.val
+  while cur is Some(c) {
+    if !c.dontcare {
+      child_error(c, 0, sig, false, false)
+    }
+    output_dump(c.output)
+    delete_file_targets(c.file)
+    cur = c.next
+  }
+  children_head.val = None
+  job_slots_used.val = 0U
 }
 
 ///|

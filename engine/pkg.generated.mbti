@@ -326,6 +326,8 @@ pub async fn fatal(Floc?, String) -> Unit
 
 pub async fn fatal_error_signal(Int32) -> Unit
 
+pub async fn fatal_signal_cleanup_children(Int32) -> Unit
+
 pub async fn file_exists_p(String) -> Bool
 
 pub fn file_impossible(String) -> Unit
@@ -562,6 +564,8 @@ pub fn os_is_file(String) -> Bool
 
 pub fn os_is_not_found(Error) -> Bool
 
+pub async fn os_open_and_read_text(String) -> (OpenReadFile, String)
+
 pub async fn os_open_write_empty(String, append? : Bool) -> Unit
 
 pub fn os_path_exists(String) -> Bool
@@ -575,6 +579,8 @@ pub async fn os_read_file_text(String) -> String
 pub async fn os_read_proc_loadavg_running() -> UInt32?
 
 pub async fn os_read_stdin_bytes() -> Bytes
+
+pub async fn os_readlink(String) -> String?
 
 pub async fn os_realpath(String) -> String?
 
@@ -986,6 +992,11 @@ pub(all) struct Nameseq {
   mut name : String
 }
 pub fn Nameseq::new(String) -> Self
+
+pub struct OpenReadFile {
+  // private fields
+}
+pub fn OpenReadFile::close(Self) -> Unit
 
 pub struct Output {
   mut syncout : Bool

@@ -1880,6 +1880,25 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   reset_remake_globals()
   reset_main_globals()
 
+  errdefer (if @async.is_being_cancelled() {
+    @async.protect_from_cancel(async fn() {
+      handling_fatal_signal.val = true
+      temp_stdin_unlink()
+      fatal_signal_cleanup_children(15)
+      remove_intermediates(1)
+      match output_context.val {
+        Some(ctx) => {
+          output_close(ctx)
+          if !physical_equal(ctx, make_sync) {
+            output_close(make_sync)
+          }
+          output_unset()
+        }
+        None => ()
+      }
+      output_close_stdio()
+    })
+  })
   with_job_runner(async fn() { run_make_main_inner(argv0_in, cli_args) })
 }
 
