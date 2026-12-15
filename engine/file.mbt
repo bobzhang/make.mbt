@@ -227,7 +227,10 @@ pub async fn define_variable_for_file(
 
 ///|
 /// File database globals (file.c & main.c).
-let files_table : Map[String, File] = Map([])
+/// Uses GNU Make's open-addressed StringHashTable (initial size 1000 -> 1024 slots)
+/// so iteration order (remove_intermediates, --print-targets, build_target_list)
+/// matches GNU Make byte-for-byte.
+let files_table : StringHashTable[File] = StringHashTable::new(1000)
 
 ///|
 let rehashed_files : Array[File] = []
@@ -314,7 +317,7 @@ pub fn enter_file(name : String) -> File {
       }
     None => {
       let nf = File::new(name)
-      files_table[name] = nf
+      files_table.set(name, nf)
       nf
     }
   }
@@ -352,7 +355,7 @@ pub async fn rehash_file(from_file_in : File, to_hname : String) -> Unit {
 
   match files_table.get(to_hname) {
     None => {
-      files_table[to_hname] = from_file
+      files_table.set(to_hname, from_file)
       return
     }
     Some(to_file) => {
@@ -487,7 +490,7 @@ pub async fn remove_intermediates(sig : Int32) -> Unit {
     return
   }
   let mut doneany = false
-  for _, f in files_table {
+  for f in files_table.values_in_hash_order() {
     if f.intermediate &&
       (f.dontcare || !f.precious) &&
       !f.secondary &&
@@ -1049,11 +1052,7 @@ pub async fn snap_deps() -> Unit {
   // Global .EXTRA_PREREQS & per-file snap_file.
   let extra_var = lookup_variable(".EXTRA_PREREQS")
   let global_extra = expand_extra_prereqs(extra_var)
-  // Collect files into a snapshot array since snap_file/expand_extra_prereqs may enter new files.
-  let all_files : Array[File] = []
-  for _, file in files_table {
-    all_files.push(file)
-  }
+  let all_files = files_table.values_in_hash_order()
   for file in all_files {
     snap_file(file, global_extra)
   }
@@ -1148,7 +1147,7 @@ pub fn build_target_list() -> String {
   if count != last_targ_count.val {
     let sb = StringBuilder()
     let mut first = true
-    for _, f in files_table {
+    for f in files_table.values_in_hash_order() {
       if f.is_target {
         if !first {
           sb.write_char(' ')
@@ -1167,7 +1166,7 @@ pub fn build_target_list() -> String {
 /// Return all files currently in the file database (sorted by name for deterministic inspection/dumping).
 pub fn get_all_files_sorted() -> Array[File] {
   let arr : Array[File] = []
-  for _, f in files_table {
+  for f in files_table.values_in_hash_order() {
     arr.push(f)
   }
   arr.sort_by(fn(a, b) { alpha_compare(a.name, b.name) })
@@ -1356,7 +1355,7 @@ pub async fn print_file_data_base() -> Unit {
 /// C: print_targets() in file.c
 pub async fn print_targets() -> Unit {
   let sb = StringBuilder()
-  for f in get_all_files_sorted() {
+  for f in files_table.values_in_hash_order() {
     if !f.is_target || f.suffix {
       continue
     }

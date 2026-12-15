@@ -450,6 +450,8 @@ pub fn is_space(Int32) -> Bool
 
 pub fn isdb(Int32) -> Bool
 
+pub fn jhash_string(String) -> UInt32
+
 pub let job_slots : @ref.Ref[UInt32]
 
 pub let job_slots_used : @ref.Ref[UInt32]
@@ -1037,6 +1039,17 @@ pub struct SpawnedResult {
   stdout_bytes : Bytes?
   stderr_bytes : Bytes?
 }
+
+pub struct StringHashTable[V] {
+  // private fields
+}
+pub fn[V] StringHashTable::clear(Self[V]) -> Unit
+pub fn[V] StringHashTable::get(Self[V], String) -> V?
+pub fn[V] StringHashTable::length(Self[V]) -> Int32
+pub fn[V] StringHashTable::new(Int32) -> Self[V]
+pub fn[V] StringHashTable::remove(Self[V], String) -> Unit
+pub fn[V] StringHashTable::set(Self[V], String, V) -> Unit
+pub fn[V] StringHashTable::values_in_hash_order(Self[V]) -> Array[V]
 
 pub(all) struct TargetVars {
   mut name : String
