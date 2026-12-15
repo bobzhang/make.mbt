@@ -108,6 +108,7 @@ pub(all) struct GoalDep {
   mut wait_here : Bool
   mut error : String?
   mut floc : Floc?
+  mut shuf_idx : Int32
 }
 
 ///|
@@ -128,6 +129,7 @@ pub fn GoalDep::new(name? : String) -> GoalDep {
     wait_here: false,
     error: None,
     floc: None,
+    shuf_idx: -1,
   }
 }
 
@@ -404,7 +406,7 @@ pub async fn parse_file_seq_deps(
     }
 
     let mut memname : String? = None
-    if (flags & PARSEFS_NOAR) == 0 && ar_name(name) {
+    if (flags & PARSEFS_NOAR) == 0 && ar_name_quick(name) && ar_name(name) {
       let (an, mn) = ar_parse_name(name)
       name = an
       memname = Some(mn)

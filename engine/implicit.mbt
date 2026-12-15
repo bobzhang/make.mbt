@@ -57,44 +57,53 @@ fn get_next_word(buffer : String, start : Int32) -> (Int32, Int32)? {
 /// For a FILE which has no commands specified, try to figure out some
 /// from the implicit pattern rules.
 pub async fn try_implicit_rule(file : File, depth : UInt32) -> Bool {
-  dbs_print(
-    DB_IMPLICIT,
-    depth,
-    "Looking for an implicit rule for '\{file.name}'.\n",
-  )
+  if isdb(DB_IMPLICIT) {
+    dbs_print(
+      DB_IMPLICIT,
+      depth,
+      "Looking for an implicit rule for '\{file.name}'.\n",
+    )
+  }
   if pattern_search(file, false, depth, 0U, false) {
     return true
   }
-  if ar_name(file.name) {
-    dbs_print(
-      DB_IMPLICIT,
-      depth,
-      "Looking for archive-member implicit rule for '\{file.name}'.\n",
-    )
+  if ar_name_quick(file.name) && ar_name(file.name) {
+    if isdb(DB_IMPLICIT) {
+      dbs_print(
+        DB_IMPLICIT,
+        depth,
+        "Looking for archive-member implicit rule for '\{file.name}'.\n",
+      )
+    }
     if pattern_search(file, true, depth, 0U, false) {
       return true
     }
-    dbs_print(
-      DB_IMPLICIT,
-      depth,
-      "No archive-member implicit rule found for '\{file.name}'.\n",
-    )
+    if isdb(DB_IMPLICIT) {
+      dbs_print(
+        DB_IMPLICIT,
+        depth,
+        "No archive-member implicit rule found for '\{file.name}'.\n",
+      )
+    }
   }
   false
 }
 
 ///|
-/// Non-recursive rule-matching and shortest-stem sorting hoisted out of pattern_search().
-async fn pattern_search_collect_rules(
+/// Non-recursive synchronous rule-matching and shortest-stem sorting hoisted out of pattern_search().
+/// Uses zero-allocation suffix/prefix checks (rejecting suffix mismatches in O(1) before scanning).
+fn pattern_search_collect_rules(
   filename : String,
   namelen : Int32,
   lastslash : Int32,
   pathlen : Int32,
-  depth : UInt32,
   recursions : UInt32,
+  skipped_in_use : Array[Rule]?,
 ) -> Array[TryRule] {
   let tryrules : Array[TryRule] = []
+  let deferred_ma : Array[TryRule] = []
   let mut specific_rule_matched = false
+  let mut order_seq = 0
 
   let mut rcur = pattern_rules.val
   while rcur is Some(rule) {
@@ -103,57 +112,58 @@ async fn pattern_search_collect_rules(
       continue
     }
     if rule.in_use {
-      if isdb(DB_IMPLICIT) {
-        dbs_print(
-          DB_IMPLICIT,
-          depth,
-          "Avoiding implicit rule recursion for rule '\{get_rule_defn(rule)}'.\n",
-        )
+      match skipped_in_use {
+        Some(arr) => arr.push(rule)
+        None => ()
       }
       rcur = rule.next
       continue
     }
 
     for ti = 0; ti < rule.num; ti = ti + 1 {
-      let target = rule.targets[ti]
+      let rlen = rule.lens[ti]
+
+      if rlen == 1 && !rule.terminal {
+        if recursions > 0U || (specific_rule_matched && rule.num == 1) {
+          continue
+        }
+      }
+      if rlen > namelen {
+        continue
+      }
+
+      // Check suffix FIRST (zero-allocation): stem_start + stemlen == namelen - suffix.length()
+      // regardless of check_lastslash, and last-char check rejects ~95% of rules immediately.
       let suffix = rule.suffixes[ti]
+      let sfxlen = suffix.length()
+      if sfxlen > 0 {
+        if filename[namelen - 1] != suffix[sfxlen - 1] {
+          continue
+        }
+        if sfxlen > 1 && !str_eq_at(filename, namelen - sfxlen, suffix) {
+          continue
+        }
+      }
+
       let pct = rule.percent_idxs[ti]
-
-      if recursions > 0U && target.length() == 1 && !rule.terminal {
-        continue
-      }
-      if rule.lens[ti] > namelen {
-        continue
-      }
-
-      let mut stem_start = pct
-      let mut stemlen = namelen - rule.lens[ti] + 1
-      let check_lastslash = lastslash >= 0 &&
-        str_index_char(target, 0, '/'.to_int()) < 0
+      let mut stemlen = namelen - rlen + 1
+      let check_lastslash = lastslash >= 0 && !rule.has_slash[ti]
 
       if check_lastslash {
         if pathlen > stemlen {
           continue
         }
         stemlen -= pathlen
-        stem_start += pathlen
       }
 
-      if check_lastslash {
-        if pct > 0 &&
-          str_slice(target, 0, pct) != str_slice(filename, pathlen, stem_start) {
+      if pct > 0 {
+        let pfx_off = if check_lastslash { pathlen } else { 0 }
+        if !str_eq_prefix_at(filename, pfx_off, rule.targets[ti], pct) {
           continue
         }
-      } else if pct > 0 &&
-        str_slice(target, 0, pct) != str_slice(filename, 0, pct) {
-        continue
       }
 
-      if str_slice(filename, stem_start + stemlen, namelen) != suffix {
-        continue
-      }
-
-      if target.length() != 1 {
+      if rlen != 1 {
         specific_rule_matched = true
       }
 
@@ -161,15 +171,27 @@ async fn pattern_search_collect_rules(
         continue
       }
 
-      tryrules.push({
+      let tr : TryRule = {
         rule: Some(rule),
         matches: ti,
         stemlen: stemlen + (if check_lastslash { pathlen } else { 0 }),
-        order: tryrules.length(),
+        order: order_seq,
         checked_lastslash: check_lastslash,
-      })
+      }
+      order_seq += 1
+      if rlen == 1 && !rule.terminal && rule.num == 1 {
+        deferred_ma.push(tr)
+      } else {
+        tryrules.push(tr)
+      }
     }
     rcur = rule.next
+  }
+
+  if !specific_rule_matched {
+    for tr in deferred_ma {
+      tryrules.push(tr)
+    }
   }
 
   let nrules = tryrules.length()
@@ -188,9 +210,9 @@ async fn pattern_search_collect_rules(
     for ri = 0; ri < nrules; ri = ri + 1 {
       match tryrules[ri].rule {
         Some(r) =>
-          if !r.terminal {
+          if !r.terminal && r.num > 1 {
             for j = 0; j < r.num; j = j + 1 {
-              if r.targets[j].length() == 1 {
+              if r.lens[j] == 1 {
                 tryrules[ri].rule = None
                 break
               }
@@ -230,6 +252,7 @@ async fn pattern_search_install_rule(
           None => enter_file(imf.name)
         }
         f.deps = imf.deps
+        f.deps_tail = None
         file_set_cmds(f, imf.cmds)
         f.stem = imf.stem
         let f_vars_ref : Ref[VariableSetList?] = { val: f.vars.variables, }
@@ -294,6 +317,7 @@ async fn pattern_search_install_rule(
 
     dep.next = file.deps
     file.deps = Some(dep)
+    file.deps_tail = None
     file.was_shuffled = false
   }
 
@@ -366,6 +390,33 @@ async fn pattern_search_install_rule(
 }
 
 ///|
+/// Synchronous fast-path check: can `depname` be turned into a single Dep directly
+/// without running `parse_file_seq_deps` (no whitespace/escape/glob/tilde/archive/`.WAIT`/`./`)?
+fn is_simple_oneword_dep(s : String) -> Bool {
+  let len = s.length()
+  if len == 0 {
+    return false
+  }
+  let c0 = s[0]
+  if c0 == '~' || c0 == ' ' || c0 == '\t' {
+    return false
+  }
+  if len > 2 && c0 == '.' && s[1] == '/' {
+    return false
+  }
+  if s == ".WAIT" {
+    return false
+  }
+  for i = 0; i < len; i = i + 1 {
+    let ch = s[i]
+    if ch == '\\' || ch == '?' || ch == '*' || ch == '[' || ch == '(' {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// C: pattern_search() in implicit.c
 async fn pattern_search(
   file : File,
@@ -388,7 +439,8 @@ async fn pattern_search(
   let depth = depth_in + 1U
 
   // Set lastslash to the last '/' in filename, not counting a trailing '/'.
-  let lastslash : Int32 = if archive || ar_name(filename) {
+  let lastslash : Int32 = if archive ||
+    (ar_name_quick(filename) && ar_name(filename)) {
     -1
   } else if namelen > 1 {
     let mut ls = -1
@@ -405,12 +457,25 @@ async fn pattern_search(
   let pathlen = if lastslash >= 0 { lastslash + 1 } else { 0 }
   let pathdir = if pathlen > 0 { str_slice(filename, 0, pathlen) } else { "" }
 
+  let dbg_imp = isdb(DB_IMPLICIT)
+  let skipped_in_use : Array[Rule]? = if dbg_imp { Some([]) } else { None }
   let tryrules = pattern_search_collect_rules(
-    filename, namelen, lastslash, pathlen, depth, recursions,
+    filename, namelen, lastslash, pathlen, recursions, skipped_in_use,
   )
+  match skipped_in_use {
+    Some(arr) =>
+      for r in arr {
+        dbs_print(
+          DB_IMPLICIT,
+          depth,
+          "Avoiding implicit rule recursion for rule '\{get_rule_defn(r)}'.\n",
+        )
+      }
+    None => ()
+  }
   let nrules = tryrules.length()
   if nrules == 0 {
-    if isdb(DB_IMPLICIT) {
+    if dbg_imp {
       dbs_print(
         DB_IMPLICIT,
         depth - 1U,
@@ -431,7 +496,7 @@ async fn pattern_search(
   // Try each rule once without intermediate files, then once with them.
   for intermed_ok = 0; intermed_ok < 2; intermed_ok = intermed_ok + 1 {
     deplist.clear()
-    if intermed_ok != 0 {
+    if intermed_ok != 0 && dbg_imp {
       dbs_print(DB_IMPLICIT, depth, "Trying harder.\n")
     }
 
@@ -457,21 +522,31 @@ async fn pattern_search(
         stem_start += pathlen
         stemlen -= pathlen
       }
-      let stem_slice = str_slice(filename, stem_start, stem_start + stemlen)
 
-      dbs_print(
-        DB_IMPLICIT,
-        depth,
-        "Trying pattern rule '\{get_rule_defn(rule)}' with stem '\{stem_slice}'.\n",
-      )
-
-      let stem_str = if check_lastslash {
-        pathdir + stem_slice
-      } else {
-        stem_slice
+      if dbg_imp {
+        let stem_slice = str_slice(filename, stem_start, stem_start + stemlen)
+        dbs_print(
+          DB_IMPLICIT,
+          depth,
+          "Trying pattern rule '\{get_rule_defn(rule)}' with stem '\{stem_slice}'.\n",
+        )
       }
-      if stem_str.length() > 4096 {
-        dbs_print(DB_IMPLICIT, depth, "Stem too long: '\{stem_str}'.\n")
+
+      let full_stem_len = if check_lastslash {
+        pathlen + stemlen
+      } else {
+        stemlen
+      }
+      if full_stem_len > 4096 {
+        if dbg_imp {
+          let stem_slice = str_slice(filename, stem_start, stem_start + stemlen)
+          let stem_str = if check_lastslash {
+            pathdir + stem_slice
+          } else {
+            stem_slice
+          }
+          dbs_print(DB_IMPLICIT, depth, "Stem too long: '\{stem_str}'.\n")
+        }
         ri += 1
         continue
       }
@@ -528,30 +603,227 @@ async fn pattern_search(
             nstr
           } else {
             is_explicit = false
-            let sb = StringBuilder()
-            if check_lastslash {
-              sb.write_string(pathdir)
+            let nlen = nstr.length()
+            let sb = StringBuilder(
+              capacity=(if check_lastslash { pathlen } else { 0 }) +
+                nlen -
+                1 +
+                stemlen,
+            )
+            if check_lastslash && pathlen > 0 {
+              sb.write_substring(filename, 0, pathlen)
             }
-            sb.write_string(str_slice(nstr, 0, cp))
-            sb.write_string(stem_slice)
-            sb.write_string(str_slice(nstr, cp + 1, nstr.length()))
+            if cp > 0 {
+              sb.write_substring(nstr, 0, cp)
+            }
+            if stemlen > 0 {
+              sb.write_substring(filename, stem_start, stemlen)
+            }
+            if cp + 1 < nlen {
+              sb.write_substring(nstr, cp + 1, nlen - cp - 1)
+            }
             sb.to_string()
           }
-          let (parsed, _) = parse_file_seq_deps(
-            depname,
-            0,
-            MAP_NUL,
-            None,
-            PARSEFS_ONEWORD | PARSEFS_WAIT,
-          )
-          dl = parsed
-          let mut dcur = dl
-          while dcur is Some(d) {
-            d.ignore_mtime = dep.ignore_mtime
-            d.ignore_automatic_vars = dep.ignore_automatic_vars
-            d.wait_here = d.wait_here || dep.wait_here
-            d.is_explicit = is_explicit
-            dcur = d.next
+          if is_simple_oneword_dep(depname) {
+            // Fast path: evaluate single plain prerequisite directly without allocating a Dep node!
+            let dname = depname
+            let is_ar = ar_name_quick(dname)
+            let dir_status = if !is_ar { dir_lookup_status(dname) } else { 0 }
+            if dir_status == -1 || (is_ar && file_impossible_p(dname)) {
+              if dbg_imp {
+                let is_rule = dname == dep_name(dep)
+                if is_rule {
+                  dbs_print(
+                    DB_IMPLICIT,
+                    depth,
+                    "Rejecting rule '\{get_rule_defn(rule)}' due to impossible rule prerequisite '\{dname}'.\n",
+                  )
+                } else {
+                  dbs_print(
+                    DB_IMPLICIT,
+                    depth,
+                    "Rejecting rule '\{get_rule_defn(rule)}' due to impossible implicit prerequisite '\{dname}'.\n",
+                  )
+                }
+              }
+              tryrules[ri].rule = None
+              failed = true
+              break
+            }
+            if dbg_imp {
+              let is_rule = dname == dep_name(dep)
+              if is_rule {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Trying rule prerequisite '\{dname}'.\n",
+                )
+              } else {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Trying implicit prerequisite '\{dname}'.\n",
+                )
+              }
+            }
+            let df = lookup_file(dname)
+            let mut pat_is_explicit = is_explicit
+            match df {
+              Some(df_f) => {
+                if df_f.is_explicit {
+                  pat_is_explicit = true
+                }
+                if !df_f.is_explicit && !is_explicit {
+                  df_f.intermediate = true
+                }
+              }
+              None => ()
+            }
+            let mut explicit_flag = match df {
+              Some(df_f) => df_f.is_target
+              None => false
+            }
+            if !explicit_flag {
+              let mut dp = file.deps
+              while dp is Some(fdp) {
+                if dname == dep_name(fdp) {
+                  explicit_flag = true
+                  break
+                }
+                dp = fdp.next
+              }
+            }
+            let mut resolved_ok = false
+            let mut int_pat_name : String? = None
+            let mut int_pat_file : File? = None
+            if explicit_flag {
+              if dbg_imp {
+                dbs_print(DB_IMPLICIT, depth, "'\{dname}' ought to exist.\n")
+              }
+              resolved_ok = true
+            } else if (!is_ar && dir_status == 1) ||
+              (is_ar && file_exists_p(dname)) {
+              if dbg_imp {
+                dbs_print(DB_IMPLICIT, depth, "Found '\{dname}'.\n")
+              }
+              resolved_ok = true
+            } else if df is Some(_) && allow_compat_rules {
+              if dbg_imp {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Using compatibility rule '\{get_rule_defn(rule)}' due to '\{dname}'.\n",
+                )
+              }
+              resolved_ok = true
+            } else {
+              if df is Some(_) {
+                if dbg_imp {
+                  dbs_print(
+                    DB_IMPLICIT,
+                    depth,
+                    "Prerequisite '\{dname}' of rule '\{get_rule_defn(rule)}' does not qualify as ought to exist.\n",
+                  )
+                }
+                found_compat_rule = true
+              }
+              if vpaths.val is Some(_) || general_vpath.val is Some(_) {
+                match vpath_search(dname) {
+                  Some((vname, _, _, _)) => {
+                    if dbg_imp {
+                      dbs_print(
+                        DB_IMPLICIT,
+                        depth,
+                        "Found prerequisite '\{dname}' as VPATH '\{vname}'.\n",
+                      )
+                    }
+                    resolved_ok = true
+                  }
+                  None => ()
+                }
+              }
+              if !resolved_ok && intermed_ok != 0 {
+                if dbg_imp {
+                  let is_exp = is_explicit ||
+                    (match df {
+                      Some(df_f) => df_f.is_explicit
+                      None => false
+                    })
+                  if is_exp {
+                    dbs_print(
+                      DB_IMPLICIT,
+                      depth,
+                      "Looking for a rule with explicit file '\{dname}'.\n",
+                    )
+                  } else {
+                    dbs_print(
+                      DB_IMPLICIT,
+                      depth,
+                      "Looking for a rule with intermediate file '\{dname}'.\n",
+                    )
+                  }
+                }
+                let int_file = File::new(dname)
+                if pattern_search(
+                    int_file,
+                    false,
+                    depth,
+                    recursions + 1U,
+                    allow_compat_rules,
+                  ) {
+                  int_pat_name = Some(int_file.name)
+                  int_file.name = dname
+                  int_pat_file = Some(int_file)
+                  resolved_ok = true
+                } else if df is None {
+                  file_impossible(dname)
+                }
+              }
+            }
+            if resolved_ok {
+              deplist.push({
+                name: dname,
+                pattern: int_pat_name,
+                file: int_pat_file,
+                ignore_mtime: dep.ignore_mtime,
+                ignore_automatic_vars: dep.ignore_automatic_vars,
+                is_explicit: pat_is_explicit,
+                wait_here: dep.wait_here,
+              })
+              need_next_dep = true
+              continue
+            } else {
+              if dbg_imp {
+                if intermed_ok != 0 {
+                  dbs_print(
+                    DB_IMPLICIT,
+                    depth,
+                    "Rejecting rule '\{get_rule_defn(rule)}' due to impossible prerequisite '\{dname}'.\n",
+                  )
+                } else {
+                  dbs_print(DB_IMPLICIT, depth, "Not found '\{dname}'.\n")
+                }
+              }
+              failed = true
+              break
+            }
+          } else {
+            let (parsed, _) = parse_file_seq_deps(
+              depname,
+              0,
+              MAP_NUL,
+              None,
+              PARSEFS_ONEWORD | PARSEFS_WAIT,
+            )
+            dl = parsed
+            let mut dcur = dl
+            while dcur is Some(d) {
+              d.ignore_mtime = dep.ignore_mtime
+              d.ignore_automatic_vars = dep.ignore_automatic_vars
+              d.wait_here = d.wait_here || dep.wait_here
+              d.is_explicit = is_explicit
+              dcur = d.next
+            }
           }
           need_next_dep = true
         } else {
@@ -602,11 +874,31 @@ async fn pattern_search(
               npos = wend
 
               if !file_vars_initialized {
+                let stem_slice = str_slice(
+                  filename,
+                  stem_start,
+                  stem_start + stemlen,
+                )
+                let stem_str = if check_lastslash {
+                  pathdir + stem_slice
+                } else {
+                  stem_slice
+                }
                 initialize_file_variables(file.vars, false)
                 set_file_variables(file, Some(stem_str))
                 file_vars_initialized = true
                 file_variables_set = true
               } else if !file_variables_set {
+                let stem_slice = str_slice(
+                  filename,
+                  stem_start,
+                  stem_start + stemlen,
+                )
+                let stem_str = if check_lastslash {
+                  pathdir + stem_slice
+                } else {
+                  stem_slice
+                }
                 let _ = define_variable_for_file(
                   "*",
                   stem_str,
@@ -664,18 +956,20 @@ async fn pattern_search(
           let is_rule = dname == dep_name(dep)
 
           if file_impossible_p(dname) {
-            if is_rule {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Rejecting rule '\{get_rule_defn(rule)}' due to impossible rule prerequisite '\{dname}'.\n",
-              )
-            } else {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Rejecting rule '\{get_rule_defn(rule)}' due to impossible implicit prerequisite '\{dname}'.\n",
-              )
+            if dbg_imp {
+              if is_rule {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Rejecting rule '\{get_rule_defn(rule)}' due to impossible rule prerequisite '\{dname}'.\n",
+                )
+              } else {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Rejecting rule '\{get_rule_defn(rule)}' due to impossible implicit prerequisite '\{dname}'.\n",
+                )
+              }
             }
             tryrules[ri].rule = None
             failed = true
@@ -692,18 +986,20 @@ async fn pattern_search(
             wait_here: d.wait_here,
           }
 
-          if is_rule {
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Trying rule prerequisite '\{dname}'.\n",
-            )
-          } else {
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Trying implicit prerequisite '\{dname}'.\n",
-            )
+          if dbg_imp {
+            if is_rule {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Trying rule prerequisite '\{dname}'.\n",
+              )
+            } else {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Trying implicit prerequisite '\{dname}'.\n",
+              )
+            }
           }
 
           let df = lookup_file(dname)
@@ -736,71 +1032,90 @@ async fn pattern_search(
 
           if explicit_flag {
             deplist.push(pat)
-            dbs_print(DB_IMPLICIT, depth, "'\{dname}' ought to exist.\n")
+            if dbg_imp {
+              dbs_print(DB_IMPLICIT, depth, "'\{dname}' ought to exist.\n")
+            }
             dcur = d.next
             continue
           }
 
-          if file_exists_p(dname) {
+          let exists = if !ar_name_quick(dname) {
+            file_exists_p_nonar(dname)
+          } else {
+            file_exists_p(dname)
+          }
+          if exists {
             deplist.push(pat)
-            dbs_print(DB_IMPLICIT, depth, "Found '\{dname}'.\n")
+            if dbg_imp {
+              dbs_print(DB_IMPLICIT, depth, "Found '\{dname}'.\n")
+            }
             dcur = d.next
             continue
           }
 
           if df is Some(_) && allow_compat_rules {
             deplist.push(pat)
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Using compatibility rule '\{get_rule_defn(rule)}' due to '\{dname}'.\n",
-            )
+            if dbg_imp {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Using compatibility rule '\{get_rule_defn(rule)}' due to '\{dname}'.\n",
+              )
+            }
             dcur = d.next
             continue
           }
 
           if df is Some(_) {
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Prerequisite '\{dname}' of rule '\{get_rule_defn(rule)}' does not qualify as ought to exist.\n",
-            )
-            found_compat_rule = true
-          }
-
-          match vpath_search(dname) {
-            Some((vname, _, _, _)) => {
+            if dbg_imp {
               dbs_print(
                 DB_IMPLICIT,
                 depth,
-                "Found prerequisite '\{dname}' as VPATH '\{vname}'.\n",
+                "Prerequisite '\{dname}' of rule '\{get_rule_defn(rule)}' does not qualify as ought to exist.\n",
               )
-              deplist.push(pat)
-              dcur = d.next
-              continue
             }
-            None => ()
+            found_compat_rule = true
+          }
+
+          if vpaths.val is Some(_) || general_vpath.val is Some(_) {
+            match vpath_search(dname) {
+              Some((vname, _, _, _)) => {
+                if dbg_imp {
+                  dbs_print(
+                    DB_IMPLICIT,
+                    depth,
+                    "Found prerequisite '\{dname}' as VPATH '\{vname}'.\n",
+                  )
+                }
+                deplist.push(pat)
+                dcur = d.next
+                continue
+              }
+              None => ()
+            }
           }
 
           // Second pass: search for an implicit rule to make this intermediate file.
           if intermed_ok != 0 {
-            let is_exp = d.is_explicit ||
-              (match df {
-                Some(df_f) => df_f.is_explicit
-                None => false
-              })
-            if is_exp {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Looking for a rule with explicit file '\{dname}'.\n",
-              )
-            } else {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Looking for a rule with intermediate file '\{dname}'.\n",
-              )
+            if dbg_imp {
+              let is_exp = d.is_explicit ||
+                (match df {
+                  Some(df_f) => df_f.is_explicit
+                  None => false
+                })
+              if is_exp {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Looking for a rule with explicit file '\{dname}'.\n",
+                )
+              } else {
+                dbs_print(
+                  DB_IMPLICIT,
+                  depth,
+                  "Looking for a rule with intermediate file '\{dname}'.\n",
+                )
+              }
             }
 
             let int_file = File::new(dname)
@@ -824,14 +1139,16 @@ async fn pattern_search(
             }
           }
 
-          if intermed_ok != 0 {
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Rejecting rule '\{get_rule_defn(rule)}' due to impossible prerequisite '\{dname}'.\n",
-            )
-          } else {
-            dbs_print(DB_IMPLICIT, depth, "Not found '\{dname}'.\n")
+          if dbg_imp {
+            if intermed_ok != 0 {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Rejecting rule '\{get_rule_defn(rule)}' due to impossible prerequisite '\{dname}'.\n",
+              )
+            } else {
+              dbs_print(DB_IMPLICIT, depth, "Not found '\{dname}'.\n")
+            }
           }
           failed = true
           break
@@ -864,18 +1181,22 @@ async fn pattern_search(
     Some(r) => r
     None => {
       if found_compat_rule {
+        if dbg_imp {
+          dbs_print(
+            DB_IMPLICIT,
+            depth - 1U,
+            "Searching for a compatibility rule for '\{filename}'.\n",
+          )
+        }
+        return pattern_search(file, archive, depth - 1U, recursions, true)
+      }
+      if dbg_imp {
         dbs_print(
           DB_IMPLICIT,
           depth - 1U,
-          "Searching for a compatibility rule for '\{filename}'.\n",
+          "No implicit rule found for '\{filename}'.\n",
         )
-        return pattern_search(file, archive, depth - 1U, recursions, true)
       }
-      dbs_print(
-        DB_IMPLICIT,
-        depth - 1U,
-        "No implicit rule found for '\{filename}'.\n",
-      )
       return false
     }
   }

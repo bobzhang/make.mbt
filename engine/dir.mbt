@@ -130,13 +130,51 @@ fn split_dir_file(name : String) -> (String, String) {
 }
 
 ///|
-/// C: file_exists_p() in dir.c
-pub async fn file_exists_p(name : String) -> Bool {
-  if ar_name(name) {
-    return ar_member_date(name) != -1L
+/// Combined synchronous directory cache lookup for non-archive paths:
+/// returns -1 if impossible, 1 if exists, 0 if neither.
+/// Avoids splitting the path and probing the directory cache twice in pattern_search().
+pub fn dir_lookup_status(name : String) -> Int32 {
+  let (dirname, filename) = split_dir_file(name)
+  let dir = find_directory(dirname)
+  match dir.contents {
+    None => 0
+    Some(dc) =>
+      if filename.length() == 0 {
+        if dc.readable {
+          1
+        } else {
+          0
+        }
+      } else {
+        match dc.dirfiles.get(filename) {
+          Some(df) =>
+            if df.impossible {
+              -1
+            } else if dc.readable {
+              1
+            } else {
+              0
+            }
+          None => 0
+        }
+      }
   }
+}
+
+///|
+/// Synchronous file_exists_p for non-archive paths (avoids async overhead in hot loops).
+pub fn file_exists_p_nonar(name : String) -> Bool {
   let (dirname, filename) = split_dir_file(name)
   dir_file_exists_p(dirname, filename)
+}
+
+///|
+/// C: file_exists_p() in dir.c
+pub async fn file_exists_p(name : String) -> Bool {
+  if ar_name_quick(name) && ar_name(name) {
+    return ar_member_date(name) != -1L
+  }
+  file_exists_p_nonar(name)
 }
 
 ///|
@@ -258,88 +296,85 @@ pub fn fnmatch_component(pattern : String, name : String) -> Bool {
       return false
     }
   }
-  fnmatch_rec(pattern, 0, plen, name, 0, nlen)
+  fnmatch_iter(pattern, plen, name, nlen)
 }
 
 ///|
-fn fnmatch_rec(
+/// Iterative two-pointer glob matcher with O(n * m) worst-case complexity
+/// (avoids exponential backtracking on repeated '*' wildcards).
+fn fnmatch_iter(
   pat : String,
-  pi0 : Int32,
   plen : Int32,
   name : String,
-  ni0 : Int32,
   nlen : Int32,
 ) -> Bool {
-  let mut pi = pi0
-  let mut ni = ni0
-  while pi < plen {
-    let pc = pat[pi].to_int()
-    if pc == '*'.to_int() {
-      // Collapse consecutive '*'.
-      while pi < plen && pat[pi] == '*' {
-        pi += 1
-      }
-      if pi == plen {
-        return true
-      }
-      for k = ni; k <= nlen; k = k + 1 {
-        if fnmatch_rec(pat, pi, plen, name, k, nlen) {
+  let mut pi = 0
+  let mut ni = 0
+  let mut star_pi = -1
+  let mut star_ni = -1
+  while ni < nlen {
+    if pi < plen {
+      let pc = pat[pi].to_int()
+      if pc == '*'.to_int() {
+        while pi < plen && pat[pi] == '*' {
+          pi += 1
+        }
+        if pi == plen {
           return true
         }
-      }
-      return false
-    } else if pc == '?'.to_int() {
-      if ni >= nlen {
-        return false
-      }
-      pi += 1
-      ni += 1
-    } else if pc == '['.to_int() {
-      if ni >= nlen {
-        return false
-      }
-      let nc = name[ni].to_int()
-      match match_bracket(pat, pi + 1, plen, nc) {
-        Some((matched, next_pi)) => {
-          if !matched {
-            return false
-          }
-          pi = next_pi
-          ni += 1
-        }
-        None => {
-          // Unclosed '[': treat '[' as a literal character.
-          if nc != '['.to_int() {
-            return false
-          }
-          pi += 1
-          ni += 1
-        }
-      }
-    } else if pc == '\\'.to_int() {
-      pi += 1
-      if pi >= plen {
-        // Trailing backslash matches literal '\\'.
-        if ni >= nlen || name[ni].to_int() != '\\'.to_int() {
-          return false
-        }
-        ni += 1
-      } else {
-        if ni >= nlen || name[ni] != pat[pi] {
-          return false
-        }
+        star_pi = pi
+        star_ni = ni
+        continue
+      } else if pc == '?'.to_int() {
         pi += 1
         ni += 1
+        continue
+      } else if pc == '['.to_int() {
+        let nc = name[ni].to_int()
+        match match_bracket(pat, pi + 1, plen, nc) {
+          Some((matched, next_pi)) =>
+            if matched {
+              pi = next_pi
+              ni += 1
+              continue
+            }
+          None =>
+            if nc == '['.to_int() {
+              pi += 1
+              ni += 1
+              continue
+            }
+        }
+      } else if pc == '\\'.to_int() {
+        if pi + 1 >= plen {
+          if name[ni] == '\\' {
+            pi += 1
+            ni += 1
+            continue
+          }
+        } else if name[ni] == pat[pi + 1] {
+          pi += 2
+          ni += 1
+          continue
+        }
+      } else if name[ni].to_int() == pc {
+        pi += 1
+        ni += 1
+        continue
       }
+    }
+    if star_pi >= 0 {
+      star_ni += 1
+      ni = star_ni
+      pi = star_pi
     } else {
-      if ni >= nlen || name[ni].to_int() != pc {
-        return false
-      }
-      pi += 1
-      ni += 1
+      return false
     }
   }
-  ni == nlen
+  while pi < plen && pat[pi] == '*' {
+    pi += 1
+  }
+  pi == plen
 }
 
 ///|

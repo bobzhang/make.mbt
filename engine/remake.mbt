@@ -103,7 +103,9 @@ fn copy_goaldep_to_dep_chain(goals : GoalDep?) -> Dep? {
   let orig : Array[GoalDep] = []
   let copies : Array[Dep] = []
   let mut cur = goals
+  let mut idx = 0
   while cur is Some(g) {
+    g.shuf_idx = idx
     orig.push(g)
     let d = Dep::new()
     d.name = g.name
@@ -118,6 +120,7 @@ fn copy_goaldep_to_dep_chain(goals : GoalDep?) -> Dep? {
     d.is_explicit = g.is_explicit
     d.wait_here = g.wait_here
     copies.push(d)
+    idx += 1
     cur = g.next
   }
   let n = copies.length()
@@ -130,14 +133,14 @@ fn copy_goaldep_to_dep_chain(goals : GoalDep?) -> Dep? {
     }
     match orig[i].shuf {
       Some(sg) =>
-        for j = 0; j < n; j = j + 1 {
-          if physical_equal(orig[j], sg) {
-            copies[i].shuf = Some(copies[j])
-            break
-          }
+        if sg.shuf_idx >= 0 && sg.shuf_idx < n {
+          copies[i].shuf = Some(copies[sg.shuf_idx])
         }
       None => ()
     }
+  }
+  for i = 0; i < n; i = i + 1 {
+    orig[i].shuf_idx = -1
   }
   Some(copies[0])
 }
@@ -548,7 +551,11 @@ async fn update_file_1_pre(
   let ofile = file
   let depth = depth_in + 1U
 
-  let mut this_mtime = file_mtime(file)
+  let mut this_mtime = if file.last_mtime == UNKNOWN_MTIME {
+    f_mtime(file, true)
+  } else {
+    file.last_mtime
+  }
   file = check_renamed(file)
   let mut noexist = this_mtime == NONEXISTENT_MTIME
   if noexist {
@@ -771,7 +778,11 @@ async fn update_file_1_post(
   let mut dcur = file.deps
   while dcur is Some(d) {
     let mut dfile = dep_file_resolved(d)
-    let d_mtime = file_mtime(dfile)
+    let d_mtime = if dfile.last_mtime == UNKNOWN_MTIME {
+      f_mtime(dfile, true)
+    } else {
+      dfile.last_mtime
+    }
     dfile = dep_file_resolved(d)
 
     if !d.ignore_mtime {
@@ -971,7 +982,11 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
       }
 
       let mut dfile = dep_file_resolved(d)
-      let mtime = file_mtime(dfile)
+      let mtime = if dfile.last_mtime == UNKNOWN_MTIME {
+        f_mtime(dfile, true)
+      } else {
+        dfile.last_mtime
+      }
       dfile = dep_file_resolved(d)
 
       if is_updating(dfile) {
@@ -980,6 +995,7 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
           None => file.deps = du_node.next
           Some(ld) => ld.next = du_node.next
         }
+        file.deps_tail = None
         du = du_node.next
         continue
       }
@@ -1266,6 +1282,7 @@ async fn check_dep_intermediate(
             d = prev_d.next
           }
         }
+        file.deps_tail = None
         continue
       }
 
@@ -1341,7 +1358,7 @@ async fn touch_file(file : File) -> UpdateStatus {
   if just_print_flag.val {
     return UsSuccess
   }
-  if ar_name(file.name) {
+  if ar_name_quick(file.name) && ar_name(file.name) {
     return if ar_touch(file.name) != 0 { UsFailed } else { UsSuccess }
   }
   os_touch_file(file.name) catch {
@@ -1502,7 +1519,7 @@ pub async fn f_mtime(file_in : File, search : Bool) -> UInt64 {
   let mut file = file_in
   let mut mtime : UInt64 = NONEXISTENT_MTIME
 
-  if ar_name(file.name) {
+  if ar_name_quick(file.name) && ar_name(file.name) {
     let (arname, memname) = ar_parse_name(file.name)
     let memmtime = name_mtime(memname)
 
@@ -1544,7 +1561,12 @@ pub async fn f_mtime(file_in : File, search : Bool) -> UInt64 {
     if mtime == NONEXISTENT_MTIME && search && !file.ignore_vpath {
       let mut found_name : String? = None
       let mut found_mtime : UInt64 = UNKNOWN_MTIME
-      match vpath_search(file.name) {
+      let vfound = if vpaths.val is Some(_) || general_vpath.val is Some(_) {
+        vpath_search(file.name)
+      } else {
+        None
+      }
+      match vfound {
         Some((vname, vmtime, _, _)) => {
           found_name = Some(vname)
           found_mtime = vmtime

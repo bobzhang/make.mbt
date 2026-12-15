@@ -1,16 +1,26 @@
 // Interface to 'ar' archives (port of ar.c).
 
 ///|
+/// Fast O(1) synchronous pre-check: can `name` possibly be an archive-member reference `lib(mem)`?
+pub fn ar_name_quick(name : String) -> Bool {
+  let len = name.length()
+  len >= 4 && name[len - 1] == ')'
+}
+
+///|
 /// C: ar_name() in ar.c
 /// Return true if NAME is an archive-member reference like `lib(member)`.
 /// Signals fatal error for unsupported `lib((entry))`.
 pub async fn ar_name(name : String) -> Bool {
+  if !ar_name_quick(name) {
+    return false
+  }
   let p = str_index_char(name, 0, '('.to_int())
   if p <= 0 {
     return false
   }
   let end = name.length() - 1
-  if name[end] != ')' || end == p + 1 {
+  if end == p + 1 {
     return false
   }
   if name[p + 1] == '(' && name[end - 1] == ')' {

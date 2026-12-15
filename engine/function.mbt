@@ -809,16 +809,37 @@ async fn func_let(out : StringBuilder, argv : Array[String]) -> Unit {
 
 ///|
 /// C: func_filter_filterout() in function.c
+/// Uses a hash map for literal (non-'%') patterns so M literals x N words runs in O(M + N).
 fn func_filter_filterout(
   out : StringBuilder,
   argv : Array[String],
   is_filter : Bool,
 ) -> Unit {
   let pats : Array[(String, Int32)] = []
+  let mut single_lit : String? = None
+  let mut lit_map : Map[String, Unit]? = None
   let mut pos = 0
   while find_next_token(argv[0], pos) is Some((s, e)) {
     let raw = str_slice(argv[0], s, e)
-    pats.push(find_percent(raw))
+    let (pat, pct) = find_percent(raw)
+    if pct >= 0 {
+      pats.push((pat, pct))
+    } else {
+      match lit_map {
+        Some(m) => m[pat] = ()
+        None =>
+          match single_lit {
+            None => single_lit = Some(pat)
+            Some(first_lit) => {
+              let m : Map[String, Unit] = Map([])
+              m[first_lit] = ()
+              m[pat] = ()
+              lit_map = Some(m)
+              single_lit = None
+            }
+          }
+      }
+    }
     pos = e
   }
   let mut first = true
@@ -826,17 +847,21 @@ fn func_filter_filterout(
   while find_next_token(argv[1], pos) is Some((s, e)) {
     let word = str_slice(argv[1], s, e)
     pos = e
-    let mut matched = false
-    for pat_entry in pats {
-      let (pat, pct) = pat_entry
-      if pct >= 0 {
+    let mut matched = match lit_map {
+      Some(m) => m.contains(word)
+      None =>
+        match single_lit {
+          Some(l) => l == word
+          None => false
+        }
+    }
+    if !matched {
+      for pat_entry in pats {
+        let (pat, pct) = pat_entry
         if pattern_matches(pat, pct, word) {
           matched = true
           break
         }
-      } else if pat == word {
-        matched = true
-        break
       }
     }
     if (is_filter && matched) || (!is_filter && !matched) {

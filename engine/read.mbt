@@ -1052,6 +1052,7 @@ async fn record_files(
         Some(sf) =>
           if physical_equal(ef, sf) && this_deps is None {
             ef.deps = None
+            ef.deps_tail = None
           }
         None => ()
       }
@@ -1106,25 +1107,34 @@ async fn record_files(
 
     // Attach prerequisites: if rule has commands, put new deps first; else at end.
     match this_deps {
-      Some(td) =>
+      Some(td) => {
+        let mut td_tail = td
+        while td_tail.next is Some(nxt) {
+          td_tail = nxt
+        }
         match f.deps {
-          None => f.deps = Some(td)
+          None => {
+            f.deps = Some(td)
+            f.deps_tail = Some(td_tail)
+          }
           Some(existing_deps) =>
             if cmds is Some(_) {
-              let mut tail = td
-              while tail.next is Some(nxt) {
-                tail = nxt
-              }
-              tail.next = Some(existing_deps)
+              td_tail.next = Some(existing_deps)
               f.deps = Some(td)
             } else {
-              let mut tail = existing_deps
-              while tail.next is Some(nxt) {
-                tail = nxt
+              match file_deps_tail(f) {
+                Some(tail) => {
+                  tail.next = Some(td)
+                  f.deps_tail = Some(td_tail)
+                }
+                None => {
+                  f.deps = Some(td)
+                  f.deps_tail = Some(td_tail)
+                }
               }
-              tail.next = Some(td)
             }
         }
+      }
       None => ()
     }
 
@@ -1501,14 +1511,14 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
 
     let mut wtype = wtype0
     let mut lb_next = we0
-    let mut buf = expand_string(str_slice(work_line, ws0, we0))
-    let mut search_from = 0
+    let buf_sb = StringBuilder(capacity=work_line.length())
+    let mut buf_len = 0
+    let mut cur_seg = expand_string(str_slice(work_line, ws0, we0))
     let mut colon_idx = -1
 
     while true {
       if cmdleft is None {
-        let seg = str_slice(buf, search_from, buf.length())
-        let (unq_seg, rel_semi) = find_char_unquote(seg, ';'.to_int())
+        let (unq_seg, rel_semi) = find_char_unquote(cur_seg, ';'.to_int())
         if rel_semi >= 0 {
           let before_s = str_slice(unq_seg, 0, rel_semi)
           let after_s = str_slice(unq_seg, rel_semi + 1, unq_seg.length())
@@ -1516,19 +1526,20 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
             str_slice(work_line, lb_next, work_line.length()),
           )
           cmdleft = Some(after_s + tail_exp)
-          buf = str_slice(buf, 0, search_from) + before_s
+          cur_seg = before_s
           lb_next = work_line.length()
         } else {
-          buf = str_slice(buf, 0, search_from) + unq_seg
+          cur_seg = unq_seg
         }
       }
 
-      let seg2 = str_slice(buf, search_from, buf.length())
-      let (unq_seg2, rel_colon) = find_char_unquote(seg2, ':'.to_int())
-      buf = str_slice(buf, 0, search_from) + unq_seg2
+      let (unq_seg2, rel_colon) = find_char_unquote(cur_seg, ':'.to_int())
+      let seg_base = buf_len
+      buf_sb.write_string(unq_seg2)
+      buf_len += unq_seg2.length()
       if rel_colon >= 0 {
-        colon_idx = search_from + rel_colon
-        if colon_idx > search_from && buf[colon_idx - 1] == '&' {
+        colon_idx = seg_base + rel_colon
+        if rel_colon > 0 && unq_seg2[rel_colon - 1] == '&' {
           colon_idx -= 1
         }
         break
@@ -1539,11 +1550,12 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
       if wtype == WEol {
         break
       }
-      buf = buf + " "
-      search_from = buf.length()
-      buf = buf + expand_string(str_slice(work_line, ws, we))
+      buf_sb.write_char(' ')
+      buf_len += 1
+      cur_seg = expand_string(str_slice(work_line, ws, we))
       lb_next = we
     }
+    let buf = buf_sb.to_string()
 
     if wtype == WEol {
       if next_token(buf).length() == 0 {

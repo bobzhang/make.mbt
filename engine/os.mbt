@@ -487,6 +487,7 @@ pub async fn os_open_and_read_text(path : String) -> (OpenReadFile, String) {
 ///|
 /// Get file mtime as Ok(Some((sec, nsec))), Ok(None) on ENOENT/ENOTDIR, or Err(strerror)
 /// on other stat/lstat errors (e.g., EACCES, ELOOP, ENAMETOOLONG).
+/// Uses synchronous @xfs.mtime on the fast path to avoid async thread-pool overhead.
 pub async fn os_stat_mtime_result(
   path : String,
   follow_symlink~ : Bool = true,
@@ -494,8 +495,15 @@ pub async fn os_stat_mtime_result(
   if path.length() == 0 {
     return Ok(None)
   }
+  let resolved = os_resolve_path(path)
   try {
-    let ts = @afs.mtime(os_resolve_path(path), follow_symlink~)
+    let ts = @xfs.mtime(resolved, follow_symlink~)
+    return Ok(Some((ts.sec(), ts.nsec())))
+  } catch {
+    err => if os_is_not_found(err) { return Ok(None) }
+  }
+  try {
+    let ts = @afs.mtime(resolved, follow_symlink~)
     Ok(Some((ts.sec(), ts.subsec_nanos())))
   } catch {
     @os_error.OsError(NotFound, ..) | @os_error.OsError(NotDirectory, ..) =>
@@ -1315,6 +1323,68 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
   }
   fatal(None, "cannot store makefile from stdin to a temporary file")
   ""
+}
+
+///|
+/// Handle for random-access positional reads (used by ar_scan to avoid loading entire archives).
+pub struct OsRandFile {
+  priv file : @xfs.File
+  size : Int64
+}
+
+///|
+/// Open a file for positional read_at access. Returns None if open/size fails.
+pub fn os_open_rand_file(path : String) -> OsRandFile? {
+  if path.length() == 0 {
+    return None
+  }
+  let resolved = os_resolve_path(path)
+  let file = @xfs.open(resolved, mode=@xfs.Mode::ReadOnly) catch {
+    _ => return None
+  }
+  let size = file.size() catch {
+    _ => {
+      file.close()
+      return None
+    }
+  }
+  Some({ file, size, })
+}
+
+///|
+/// Read exactly `len` bytes at `pos` into `buf[0 .. len]`. Returns false on short read or error.
+pub fn OsRandFile::read_exact_at(
+  self : OsRandFile,
+  buf : FixedArray[Byte],
+  len : Int32,
+  pos : Int64,
+) -> Bool {
+  if len == 0 {
+    return true
+  }
+  if pos < 0L || pos + len.to_int64() > self.size {
+    return false
+  }
+  let mut got = 0
+  while got < len {
+    let n = self.file.read_into_at(
+      buf.mut_view(start=got, end=len),
+      position=pos + got.to_int64(),
+    ) catch {
+      _ => return false
+    }
+    if n <= 0 {
+      return false
+    }
+    got += n
+  }
+  true
+}
+
+///|
+/// Close a random-access file handle.
+pub fn OsRandFile::close(self : OsRandFile) -> Unit {
+  self.file.close()
 }
 
 ///|

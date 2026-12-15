@@ -486,10 +486,45 @@ pub fn find_percent(pattern : String) -> (String, Int32) {
 }
 
 ///|
+/// Zero-allocation check: does `haystack` match `needle` starting at `offset`?
+pub fn str_eq_at(haystack : String, offset : Int32, needle : String) -> Bool {
+  let nlen = needle.length()
+  if offset < 0 || offset + nlen > haystack.length() {
+    return false
+  }
+  for i = 0; i < nlen; i = i + 1 {
+    if haystack[offset + i] != needle[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Zero-allocation check: does `haystack[offset .. offset + plen]` match `pattern[0 .. plen]`?
+pub fn str_eq_prefix_at(
+  haystack : String,
+  offset : Int32,
+  pattern : String,
+  plen : Int32,
+) -> Bool {
+  if offset < 0 || offset + plen > haystack.length() || plen > pattern.length() {
+    return false
+  }
+  for i = 0; i < plen; i = i + 1 {
+    if haystack[offset + i] != pattern[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// C: find_map_unquote() in read.c
 /// Scans `s` starting from `start` until an unquoted char matching `stopmap` (or end of string).
 /// Unquotes escaped stopmap chars encountered before the match.
 /// Returns (unquoted_token_before_stop, next_pos_in_s_at_stop_or_len).
+/// Defers StringBuilder allocation until a backslash escape is actually encountered.
 pub fn find_map_unquote_token(
   s : String,
   start : Int32,
@@ -497,7 +532,7 @@ pub fn find_map_unquote_token(
 ) -> (String, Int32) {
   let len = s.length()
   let smap = stopmap | MAP_NUL
-  let sb = StringBuilder()
+  let mut sb : StringBuilder? = None
   let mut seg_start = start
   let mut p = start
   while p < len {
@@ -510,40 +545,58 @@ pub fn find_map_unquote_token(
       p = skip_reference(s, p + 1)
       continue
     }
-    // Count preceding backslashes down to seg_start.
-    let mut bs = 0
-    let mut bp = p - 1
-    while bp >= seg_start && s[bp] == '\\' {
-      bs += 1
-      bp -= 1
-    }
-    if bs > 0 {
+    // Fast check: any preceding backslash?
+    if p > seg_start && s[p - 1] == '\\' {
+      let mut bs = 1
+      let mut bp = p - 2
+      while bp >= seg_start && s[bp] == '\\' {
+        bs += 1
+        bp -= 1
+      }
+      let b = match sb {
+        Some(existing) => existing
+        None => {
+          let created = StringBuilder(capacity=p - start + 8)
+          sb = Some(created)
+          created
+        }
+      }
       let pre_end = p - bs
       if pre_end > seg_start {
-        sb.write_string(str_slice(s, seg_start, pre_end))
+        b.write_substring(s, seg_start, pre_end - seg_start)
       }
       let half = bs / 2
       for _k = 0; _k < half; _k = _k + 1 {
-        sb.write_char('\\')
+        b.write_char('\\')
       }
       if (bs & 1) == 0 {
-        return (sb.to_string(), p)
+        return (b.to_string(), p)
       } else {
-        sb.write_char(ch.unsafe_to_char())
+        b.write_substring(s, p, 1)
         seg_start = p + 1
         p += 1
       }
     } else {
-      if p > seg_start {
-        sb.write_string(str_slice(s, seg_start, p))
+      match sb {
+        None => return (str_slice(s, seg_start, p), p)
+        Some(b) => {
+          if p > seg_start {
+            b.write_substring(s, seg_start, p - seg_start)
+          }
+          return (b.to_string(), p)
+        }
       }
-      return (sb.to_string(), p)
     }
   }
-  if len > seg_start {
-    sb.write_string(str_slice(s, seg_start, len))
+  match sb {
+    None => (str_slice(s, seg_start, len), len)
+    Some(b) => {
+      if len > seg_start {
+        b.write_substring(s, seg_start, len - seg_start)
+      }
+      (b.to_string(), len)
+    }
   }
-  (sb.to_string(), len)
 }
 
 ///|

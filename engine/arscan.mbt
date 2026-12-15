@@ -14,7 +14,7 @@ const AR_NAME_LEN : Int32 = 16
 ///|
 /// C: parse_int() in arscan.c
 async fn ar_parse_int(
-  data : Bytes,
+  data : FixedArray[Byte],
   offset : Int32,
   len : Int32,
   base : Int32,
@@ -48,18 +48,26 @@ async fn ar_parse_int(
 
 ///|
 /// Decode UTF-8 / surrogateescape bytes from `data[start .. start+len]`, stopping at NUL.
-fn ar_bytes_to_string(data : Bytes, start : Int32, len : Int32) -> String {
+fn ar_buf_to_string(
+  data : FixedArray[Byte],
+  start : Int32,
+  len : Int32,
+) -> String {
   let limit = start + len
   let mut end = start
   while end < limit && data[end] != b'\x00' {
     end += 1
   }
-  os_bytes_to_string_slice(data, start, end)
+  if end <= start {
+    return ""
+  }
+  let bytes = Bytes::from_array(data[start:end])
+  os_bytes_to_string(bytes)
 }
 
 ///|
 /// Decode NUL-terminated string from namemap buffer starting at `offset`.
-fn ar_namemap_lookup(namemap : Array[Byte], offset : Int32) -> String {
+fn ar_namemap_lookup(namemap : FixedArray[Byte], offset : Int32) -> String {
   let n = namemap.length()
   let mut end = offset
   while end < n && namemap[end] != b'\x00' {
@@ -74,55 +82,63 @@ fn ar_namemap_lookup(namemap : Array[Byte], offset : Int32) -> String {
 
 ///|
 /// C: ar_scan() in arscan.c
-/// Scan archive `archive`, invoking `callback(mem_name, truncated, hdrpos, datapos, size, date)`
-/// for each member. If `callback` returns non-zero, immediately return that value.
+/// Scan archive `archive` using positional read_at (reading only headers, not member bodies),
+/// invoking `callback(mem_name, truncated, hdrpos, datapos, size, date)` for each member.
+/// If `callback` returns non-zero, immediately return that value.
 /// Returns -1 if archive does not exist, -2 if invalid archive format, 0 if scanned completely.
 pub async fn ar_scan(
   archive : String,
   callback : (String, Bool, Int64, Int64, Int64, Int64) -> Int64,
 ) -> Int64 {
-  let data = os_read_file_bytes(archive) catch { _ => return -1L }
-  let total_len = data.length()
-  if total_len < SARMAG {
+  let rf = match os_open_rand_file(archive) {
+    Some(f) => f
+    None => return -1L
+  }
+  defer rf.close()
+  let total_len = rf.size
+  if total_len < SARMAG.to_int64() {
+    return -2L
+  }
+  let hdr : FixedArray[Byte] = FixedArray::make(AR_HDR_SIZE, b'\x00')
+  if !rf.read_exact_at(hdr, SARMAG, 0L) {
     return -2L
   }
   // Check "!<arch>\n" magic header.
-  if data[0] != b'!' ||
-    data[1] != b'<' ||
-    data[2] != b'a' ||
-    data[3] != b'r' ||
-    data[4] != b'c' ||
-    data[5] != b'h' ||
-    data[6] != b'>' ||
-    data[7] != b'\n' {
+  if hdr[0] != b'!' ||
+    hdr[1] != b'<' ||
+    hdr[2] != b'a' ||
+    hdr[3] != b'r' ||
+    hdr[4] != b'c' ||
+    hdr[5] != b'h' ||
+    hdr[6] != b'>' ||
+    hdr[7] != b'\n' {
     return -2L
   }
 
-  let mut namemap : Array[Byte]? = None
-  let mut member_offset : Int32 = SARMAG
+  let mut namemap : FixedArray[Byte]? = None
+  let mut member_offset : Int64 = SARMAG.to_int64()
 
   while true {
     if member_offset == total_len {
       break
     }
-    if member_offset < 0 || member_offset + AR_HDR_SIZE > total_len {
+    if member_offset < 0L || member_offset + AR_HDR_SIZE.to_int64() > total_len {
+      return -2L
+    }
+    if !rf.read_exact_at(hdr, AR_HDR_SIZE, member_offset) {
       return -2L
     }
     // Check ar_fmag == "`\n" at bytes [58..60].
-    if data[member_offset + 58] != b'`' || data[member_offset + 59] != b'\n' {
+    if hdr[58] != b'`' || hdr[59] != b'\n' {
       return -2L
     }
 
     // Extract ar_name (16 bytes), trimming trailing spaces.
-    let mut name_end = member_offset + AR_NAME_LEN
-    while name_end > member_offset && data[name_end - 1] == b' ' {
+    let mut name_end = AR_NAME_LEN
+    while name_end > 0 && hdr[name_end - 1] == b' ' {
       name_end -= 1
     }
-    let mut name = ar_bytes_to_string(
-      data,
-      member_offset,
-      name_end - member_offset,
-    )
+    let mut name = ar_buf_to_string(hdr, 0, name_end)
     let is_namemap = name == "//" || name == "ARFILENAMES/"
 
     // Strip trailing '/' if present.
@@ -131,7 +147,7 @@ pub async fn ar_scan(
     }
 
     let mut long_name = false
-    let data_pos = member_offset + AR_HDR_SIZE
+    let data_pos = member_offset + AR_HDR_SIZE.to_int64()
 
     if !is_namemap &&
       name.length() > 0 &&
@@ -156,63 +172,32 @@ pub async fn ar_scan(
         return -2L
       }
       let name_len = name_len_u.reinterpret_as_int()
-      if data_pos + name_len > total_len {
+      if data_pos + name_len.to_int64() > total_len {
+        return -2L
+      }
+      let name_buf : FixedArray[Byte] = FixedArray::make(name_len, b'\x00')
+      if !rf.read_exact_at(name_buf, name_len, data_pos) {
         return -2L
       }
       // BSD/macOS ar pads #1/LEN filenames with trailing NUL bytes; stop at first NUL.
-      name = ar_bytes_to_string(data, data_pos, name_len)
+      name = ar_buf_to_string(name_buf, 0, name_len)
       long_name = true
     }
 
     let _eltmode = ar_parse_int(
-      data,
-      member_offset + 40,
-      8,
-      8,
-      0xFFFF_FFFFUL,
-      "mode",
-      archive,
-      name,
+      hdr, 40, 8, 8, 0xFFFF_FFFFUL, "mode", archive, name,
     )
     let eltsize_u = ar_parse_int(
-      data,
-      member_offset + 48,
-      10,
-      10,
-      0x7FFF_FFFF_FFFF_FFFFUL,
-      "size",
-      archive,
-      name,
+      hdr, 48, 10, 10, 0x7FFF_FFFF_FFFF_FFFFUL, "size", archive, name,
     )
     let eltdate_u = ar_parse_int(
-      data,
-      member_offset + 16,
-      12,
-      10,
-      0x7FFF_FFFF_FFFF_FFFFUL,
-      "date",
-      archive,
-      name,
+      hdr, 16, 12, 10, 0x7FFF_FFFF_FFFF_FFFFUL, "date", archive, name,
     )
     let _eltuid = ar_parse_int(
-      data,
-      member_offset + 28,
-      6,
-      10,
-      0x7FFF_FFFFUL,
-      "uid",
-      archive,
-      name,
+      hdr, 28, 6, 10, 0x7FFF_FFFFUL, "uid", archive, name,
     )
     let _eltgid = ar_parse_int(
-      data,
-      member_offset + 34,
-      6,
-      10,
-      0x7FFF_FFFFUL,
-      "gid",
-      archive,
-      name,
+      hdr, 34, 6, 10, 0x7FFF_FFFFUL, "gid", archive, name,
     )
 
     let eltsize = eltsize_u.reinterpret_as_int64()
@@ -221,8 +206,8 @@ pub async fn ar_scan(
     let fnval = callback(
       name,
       !long_name,
-      member_offset.to_int64(),
-      data_pos.to_int64(),
+      member_offset,
+      data_pos,
       eltsize,
       eltdate,
     )
@@ -231,13 +216,13 @@ pub async fn ar_scan(
     }
 
     if is_namemap {
-      if eltsize > 0x7FFF_FFFFL || data_pos + eltsize.to_int() > total_len {
+      if eltsize > 0x7FFF_FFFFL || data_pos + eltsize > total_len {
         return -2L
       }
       let sz = eltsize.to_int()
-      let nm : Array[Byte] = Array(capacity=sz)
-      for k = 0; k < sz; k = k + 1 {
-        nm.push(data[data_pos + k])
+      let nm : FixedArray[Byte] = FixedArray::make(sz, b'\x00')
+      if !rf.read_exact_at(nm, sz, data_pos) {
+        return -2L
       }
       for k = 0; k < sz; k = k + 1 {
         if nm[k] == b'\n' {
@@ -250,12 +235,12 @@ pub async fn ar_scan(
       namemap = Some(nm)
     }
 
-    if eltsize > 0x7FFF_FFFFL {
+    if eltsize < 0L || data_pos + eltsize > total_len {
       return -2L
     }
-    member_offset = member_offset + AR_HDR_SIZE + eltsize.to_int()
-    if member_offset % 2 != 0 {
-      member_offset += 1
+    member_offset = data_pos + eltsize
+    if (member_offset & 1L) != 0L {
+      member_offset += 1L
     }
   }
 

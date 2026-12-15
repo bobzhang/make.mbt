@@ -174,6 +174,7 @@ pub async fn set_default_suffixes() -> Unit {
       PARSEFS_NONE,
     )
     sf.deps = enter_prereqs(seq, None)
+    sf.deps_tail = None
     let mut d = sf.deps
     while d is Some(dep) {
       match dep.file {

@@ -958,7 +958,11 @@ async fn disable_builtins() -> Unit {
   if no_builtin_rules_flag.val && !old_builtin_rules_flag.val {
     old_builtin_rules_flag.val = true
     match suffix_file.val {
-      Some(sf) => if sf.builtin { sf.deps = None }
+      Some(sf) =>
+        if sf.builtin {
+          sf.deps = None
+          sf.deps_tail = None
+        }
       None => ()
     }
     let _ = define_variable("SUFFIXES", "", ODefault, false)
@@ -2407,7 +2411,10 @@ async fn run_make_main_inner(
   output_close(make_sync)
 
   match shuffle_mode_opt.val {
-    Some(sm) => db_print(DB_BASIC, "Enabled shuffle mode: \{sm}\n")
+    Some(sm) =>
+      if isdb(DB_BASIC) {
+        db_print(DB_BASIC, "Enabled shuffle mode: \{sm}\n")
+      }
     None => ()
   }
 
@@ -2415,7 +2422,9 @@ async fn run_make_main_inner(
 
   // Phase 1: Remake makefiles and re-exec if any changed (main.c:2328-2793).
   if read_mfs is Some(_) {
-    db_print(DB_BASIC, "Updating makefiles....\n")
+    if isdb(DB_BASIC) {
+      db_print(DB_BASIC, "Updating makefiles....\n")
+    }
 
     // Reverse read_mfs so we update in the order they were read.
     let mut rev : GoalDep? = None
@@ -2454,10 +2463,12 @@ async fn run_make_main_inner(
         last = Some(d)
         dcur = d.next
       } else {
-        db_print(
-          DB_VERBOSE,
-          "Makefile '\{f0.name}' might loop; not remaking it.\n",
-        )
+        if isdb(DB_VERBOSE) {
+          db_print(
+            DB_VERBOSE,
+            "Makefile '\{f0.name}' might loop; not remaking it.\n",
+          )
+        }
         let nxt = d.next
         match last {
           Some(l) => l.next = nxt
@@ -2672,7 +2683,9 @@ async fn run_make_main_inner(
 
   shuffle_goaldeps_recursive(goals_head.val)
 
-  db_print(DB_BASIC, "Updating goal targets....\n")
+  if isdb(DB_BASIC) {
+    db_print(DB_BASIC, "Updating goal targets....\n")
+  }
 
   match update_goal_chain(goals_head.val) {
     UsNone | UsSuccess => ()

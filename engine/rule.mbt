@@ -8,6 +8,7 @@ pub(all) struct Rule {
   lens : Array[Int32]
   percent_idxs : Array[Int32]
   suffixes : Array[String]
+  has_slash : Array[Bool]
   mut deps : Dep?
   mut cmds : Commands?
   mut defn : String?
@@ -324,11 +325,13 @@ pub fn create_pattern_rule(
   let n = targets.length()
   let lens : Array[Int32] = Array(capacity=n)
   let suffixes : Array[String] = Array(capacity=n)
+  let has_slash : Array[Bool] = Array(capacity=n)
   for i = 0; i < n; i = i + 1 {
     let t = targets[i]
     let pct = target_percents[i]
     lens.push(t.length())
     suffixes.push(str_slice(t, pct + 1, t.length()))
+    has_slash.push(str_index_char(t, 0, '/'.to_int()) >= 0)
   }
   let r : Rule = {
     next: None,
@@ -336,6 +339,7 @@ pub fn create_pattern_rule(
     lens,
     percent_idxs: target_percents,
     suffixes,
+    has_slash,
     deps,
     cmds: commands,
     defn: None,
@@ -359,6 +363,7 @@ pub async fn install_pattern_rule(p : Pspec, terminal : Bool) -> Unit {
     lens: [unq_target.length()],
     percent_idxs: [pct],
     suffixes: [str_slice(unq_target, pct + 1, unq_target.length())],
+    has_slash: [str_index_char(unq_target, 0, '/'.to_int()) >= 0],
     deps,
     cmds: None,
     defn: None,

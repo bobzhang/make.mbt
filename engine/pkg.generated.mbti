@@ -161,6 +161,8 @@ pub async fn ar_name(String) -> Bool
 
 pub fn ar_name_equal(String, String, Bool) -> Bool
 
+pub fn ar_name_quick(String) -> Bool
+
 pub async fn ar_parse_name(String) -> (String, String)
 
 pub async fn ar_scan(String, (String, Bool, Int64, Int64, Int64, Int64) -> Int64) -> Int64
@@ -269,6 +271,8 @@ pub async fn die(Int32) -> Unit
 
 pub fn dir_file_exists_p(String, String) -> Bool
 
+pub fn dir_lookup_status(String) -> Int32
+
 pub fn dir_name(String) -> String
 
 pub async fn do_variable_definition(Floc?, String, String, VariableOrigin, VariableFlavor, Bool, VariableScope) -> Variable
@@ -327,7 +331,11 @@ pub async fn fatal(Floc?, String) -> Unit
 
 pub async fn fatal_signal_cleanup_children() -> Unit
 
+pub fn file_deps_tail(File) -> Dep?
+
 pub async fn file_exists_p(String) -> Bool
+
+pub fn file_exists_p_nonar(String) -> Bool
 
 pub fn file_impossible(String) -> Unit
 
@@ -601,6 +609,8 @@ pub async fn os_isatty_name(Int32) -> String?
 
 pub async fn os_open_and_read_text(String) -> (OpenReadFile, String)
 
+pub fn os_open_rand_file(String) -> OsRandFile?
+
 pub async fn os_open_write_empty(String, append? : Bool) -> Unit
 
 pub fn os_path_exists(String) -> Bool
@@ -849,6 +859,10 @@ pub fn stop_output_capture() -> (String, String)
 
 pub fn stop_set(Int32, Int32) -> Bool
 
+pub fn str_eq_at(String, Int32, String) -> Bool
+
+pub fn str_eq_prefix_at(String, Int32, String, Int32) -> Bool
+
 pub fn str_find_from(String, String, Int32) -> Int32
 
 pub fn str_index_char(String, Int32, Int32) -> Int32
@@ -984,6 +998,7 @@ pub(all) struct File {
   mut hname : String
   mut vpath : String?
   mut deps : Dep?
+  mut deps_tail : Dep?
   mut cmds : Commands?
   mut stem : String?
   mut also_make : Dep?
@@ -1047,6 +1062,7 @@ pub(all) struct GoalDep {
   mut wait_here : Bool
   mut error : String?
   mut floc : Floc?
+  mut shuf_idx : Int32
 }
 pub fn GoalDep::new(name? : String) -> Self
 
@@ -1065,6 +1081,13 @@ pub struct OpenReadFile {
   // private fields
 }
 pub fn OpenReadFile::close(Self) -> Unit
+
+pub struct OsRandFile {
+  size : Int64
+  // private fields
+}
+pub fn OsRandFile::close(Self) -> Unit
+pub fn OsRandFile::read_exact_at(Self, FixedArray[Byte], Int32, Int64) -> Bool
 
 pub struct Output {
   mut syncout : Bool
@@ -1105,6 +1128,7 @@ pub(all) struct Rule {
   lens : Array[Int32]
   percent_idxs : Array[Int32]
   suffixes : Array[String]
+  has_slash : Array[Bool]
   mut deps : Dep?
   mut cmds : Commands?
   mut defn : String?

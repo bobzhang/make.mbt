@@ -806,10 +806,12 @@ async fn load_too_high() -> Bool {
   }
   match os_read_proc_loadavg_running() {
     Some(cnt) => {
-      db_print(
-        DB_JOBS,
-        "Running: system = \{cnt} / make = \{job_slots_used.val} (max requested = \{max_load_average.val})\n",
-      )
+      if isdb(DB_JOBS) {
+        db_print(
+          DB_JOBS,
+          "Running: system = \{cnt} / make = \{job_slots_used.val} (max requested = \{max_load_average.val})\n",
+        )
+      }
       return cnt.to_double() > max_load_average.val
     }
     None => ()
@@ -829,10 +831,12 @@ async fn load_too_high() -> Bool {
     last_load_now.val = now_sec
   }
   let guess = load + 0.25 * (job_counter.val.to_double() + last_load_sec.val)
-  db_print(
-    DB_JOBS,
-    "Estimated system load = \{guess} (actual = \{load}) (max requested = \{max_load_average.val})\n",
-  )
+  if isdb(DB_JOBS) {
+    db_print(
+      DB_JOBS,
+      "Estimated system load = \{guess} (actual = \{load}) (max requested = \{max_load_average.val})\n",
+    )
+  }
   guess >= max_load_average.val
 }
 
@@ -1220,10 +1224,12 @@ async fn start_waiting_job(c : Child) -> Bool {
     CsRunning => {
       c.next = children_head.val
       if c.pid > 0 {
-        db_print(
-          DB_JOBS,
-          "Putting child 0x\{c.id} (\{c.file.name}) PID \{c.pid} on the chain.\n",
-        )
+        if isdb(DB_JOBS) {
+          db_print(
+            DB_JOBS,
+            "Putting child 0x\{c.id} (\{c.file.name}) PID \{c.pid} on the chain.\n",
+          )
+        }
         job_slots_used.val += 1U
         c.jobslot = true
       }
@@ -1302,13 +1308,15 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
             error(None, "*** Waiting for unfinished jobs....")
             waiting_printed.val = true
           }
-          let mut lc = children_head.val
-          while lc is Some(c) {
-            db_print(
-              DB_JOBS,
-              "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
-            )
-            lc = c.next
+          if isdb(DB_JOBS) {
+            let mut lc = children_head.val
+            while lc is Some(c) {
+              db_print(
+                DB_JOBS,
+                "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
+              )
+              lc = c.next
+            }
           }
           let ev = q.get() catch {
             err => if @async.is_being_cancelled() { raise err } else { return }
@@ -1318,13 +1326,15 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
           let ev = q.try_get() catch { _ => None }
           match ev {
             Some(e) => {
-              let mut lc = children_head.val
-              while lc is Some(c) {
-                db_print(
-                  DB_JOBS,
-                  "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
-                )
-                lc = c.next
+              if isdb(DB_JOBS) {
+                let mut lc = children_head.val
+                while lc is Some(c) {
+                  db_print(
+                    DB_JOBS,
+                    "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
+                  )
+                  lc = c.next
+                }
               }
               Some(e)
             }
@@ -1363,16 +1373,18 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
                     }
                   None => ()
                 }
-                if exit_sig == 0 && exit_code == 0 {
-                  db_print(
-                    DB_JOBS,
-                    "Reaping winning child 0x\{c.id} PID \{c.pid} \n",
-                  )
-                } else {
-                  db_print(
-                    DB_JOBS,
-                    "Reaping losing child 0x\{c.id} PID \{c.pid} \n",
-                  )
+                if isdb(DB_JOBS) {
+                  if exit_sig == 0 && exit_code == 0 {
+                    db_print(
+                      DB_JOBS,
+                      "Reaping winning child 0x\{c.id} PID \{c.pid} \n",
+                    )
+                  } else {
+                    db_print(
+                      DB_JOBS,
+                      "Reaping losing child 0x\{c.id} PID \{c.pid} \n",
+                    )
+                  }
                 }
                 if job_counter.val > 0U {
                   job_counter.val -= 1U
@@ -1451,7 +1463,9 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
     }
 
     if c.pid > 0 {
-      db_print(DB_JOBS, "Removing child 0x\{c.id} PID \{c.pid} from chain.\n")
+      if isdb(DB_JOBS) {
+        db_print(DB_JOBS, "Removing child 0x\{c.id} PID \{c.pid} from chain.\n")
+      }
     }
 
     if job_slots_used.val > 0U && c.jobslot {

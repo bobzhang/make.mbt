@@ -296,9 +296,13 @@ async fn check_variable_reference(name : String) -> Unit {
 }
 
 ///|
+/// Pointer to the last PatternVar for each pattern length 0..255 (C: last_pattern_vars[256]).
+let last_pattern_vars : FixedArray[PatternVar?] = FixedArray::make(256, None)
+
+///|
 /// C: create_pattern_var() in variable.c
 /// `target` is the pattern (e.g. "%.o"), `percent_idx` is the index of '%' in `target`.
-/// Inserts in shortest-pattern-first order (same-length patterns in definition order).
+/// Inserts in shortest-pattern-first order (same-length patterns in definition order) in O(1) amortized.
 pub fn create_pattern_var(target : String, percent_idx : Int32) -> PatternVar {
   let len = target.length()
   let suffix = str_slice(target, percent_idx + 1, len)
@@ -313,11 +317,26 @@ pub fn create_pattern_var(target : String, percent_idx : Int32) -> PatternVar {
   match pattern_vars.val {
     None => pattern_vars.val = Some(p)
     Some(head) =>
-      if head.len > len {
+      if len < 256 && last_pattern_vars[len] is Some(last_same) {
+        p.next = last_same.next
+        last_same.next = Some(p)
+      } else if head.len > len {
         p.next = Some(head)
         pattern_vars.val = Some(p)
       } else {
+        // Walk from the closest shorter cached pack if available, else from head.
         let mut cur = head
+        if len < 256 {
+          for k = len - 1; k >= 1; k = k - 1 {
+            match last_pattern_vars[k] {
+              Some(prev_last) => {
+                cur = prev_last
+                break
+              }
+              None => ()
+            }
+          }
+        }
         while true {
           match cur.next {
             None => {
@@ -335,6 +354,9 @@ pub fn create_pattern_var(target : String, percent_idx : Int32) -> PatternVar {
           }
         }
       }
+  }
+  if len < 256 {
+    last_pattern_vars[len] = Some(p)
   }
   p
 }
@@ -1549,6 +1571,9 @@ pub async fn reset_variable_globals() -> Unit {
   variable_changenum.val = 0UL
   last_variables_changenum.val = 0UL
   pattern_vars.val = None
+  for i = 0; i < 256; i = i + 1 {
+    last_pattern_vars[i] = None
+  }
   let gset = VariableSet::new()
   global_variable_set.val = gset
   let gsl : VariableSetList = { next: None, set: gset, next_is_parent: false, }

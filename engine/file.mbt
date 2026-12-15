@@ -83,6 +83,7 @@ pub(all) struct File {
   mut hname : String
   mut vpath : String?
   mut deps : Dep?
+  mut deps_tail : Dep?
   mut cmds : Commands?
   mut stem : String?
   mut also_make : Dep?
@@ -128,6 +129,7 @@ pub fn File::new(name : String) -> File {
     hname: name,
     vpath: None,
     deps: None,
+    deps_tail: None,
     cmds: None,
     stem: None,
     also_make: None,
@@ -297,6 +299,28 @@ pub fn lookup_file(name : String) -> File? {
 }
 
 ///|
+/// Return the tail node of `f.deps`, caching it in `f.deps_tail` for O(1) appends.
+pub fn file_deps_tail(f : File) -> Dep? {
+  match f.deps {
+    None => {
+      f.deps_tail = None
+      None
+    }
+    Some(head) => {
+      let mut t = match f.deps_tail {
+        Some(cached) => cached
+        None => head
+      }
+      while t.next is Some(nxt) {
+        t = nxt
+      }
+      f.deps_tail = Some(t)
+      Some(t)
+    }
+  }
+}
+
+///|
 /// C: enter_file() in file.c
 pub fn enter_file(name : String) -> File {
   match files_table.get(name) {
@@ -401,13 +425,16 @@ pub async fn rehash_file(from_file_in : File, to_hname : String) -> Unit {
 
       // Merge dependencies.
       match to_file.deps {
-        None => to_file.deps = from_file.deps
-        Some(head) => {
-          let mut d = head
-          while d.next is Some(nxt) {
-            d = nxt
+        None => {
+          to_file.deps = from_file.deps
+          to_file.deps_tail = from_file.deps_tail
+        }
+        Some(_) => {
+          match file_deps_tail(to_file) {
+            Some(d) => d.next = from_file.deps
+            None => ()
           }
-          d.next = from_file.deps
+          to_file.deps_tail = from_file.deps_tail
         }
       }
 
@@ -717,6 +744,7 @@ pub async fn expand_deps(f : File) -> Unit {
           None => f.deps = next_dep
           Some(p) => p.next = next_dep
         }
+        f.deps_tail = None
         cur = next_dep
       }
       Some(nhead) => {
@@ -724,6 +752,7 @@ pub async fn expand_deps(f : File) -> Unit {
           None => f.deps = Some(nhead)
           Some(p) => p.next = Some(nhead)
         }
+        f.deps_tail = None
         let mut nd : Dep? = Some(nhead)
         let mut ntail = nhead
         while nd is Some(node) {
@@ -823,13 +852,16 @@ async fn snap_file(f : File, global_extra : Dep?) -> Unit {
       }
       if !circular {
         match f.deps {
-          None => f.deps = Some(phead)
-          Some(head) => {
-            let mut tail = head
-            while tail.next is Some(nxt) {
-              tail = nxt
+          None => {
+            f.deps = Some(phead)
+            f.deps_tail = None
+          }
+          Some(_) => {
+            match file_deps_tail(f) {
+              Some(tail) => tail.next = Some(phead)
+              None => ()
             }
-            tail.next = Some(phead)
+            f.deps_tail = None
           }
         }
       }
