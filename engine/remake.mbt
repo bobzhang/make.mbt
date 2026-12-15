@@ -372,40 +372,39 @@ async fn update_goal_chain_inner(goaldeps : GoalDep?) -> UpdateStatus {
 }
 
 ///|
-/// C: update_file() in remake.c
-async fn update_file(file : File, depth : UInt32) -> UpdateStatus {
+/// Synchronous prune check for update_file(). Returns Some(status) if pruned.
+fn update_file_can_prune(file : File, f : File) -> UpdateStatus? {
+  if f.considered == considered.val {
+    let need_diag = f.updated &&
+      update_status_rank(f.update_status) > update_status_rank(UsNone) &&
+      !f.dontcare &&
+      f.no_diag
+    let more_dc = file.double_colon is Some(_) &&
+      file.command_state == CsFinished &&
+      f.prev is Some(_)
+    if !need_diag && !more_dc {
+      return Some(
+        if f.command_state == CsFinished {
+          f.update_status
+        } else {
+          UsSuccess
+        },
+      )
+    }
+  }
+  None
+}
+
+///|
+/// Double-colon loop hoisted out of update_file().
+async fn update_file_double_colon(file : File, depth : UInt32) -> UpdateStatus {
   let mut status = UsSuccess
   let mut f_opt : File? = Some(dc_base(file))
-
-  match f_opt {
-    Some(f) =>
-      if f.considered == considered.val {
-        let need_diag = f.updated &&
-          update_status_rank(f.update_status) > update_status_rank(UsNone) &&
-          !f.dontcare &&
-          f.no_diag
-        let more_dc = file.double_colon is Some(_) &&
-          file.command_state == CsFinished &&
-          f.prev is Some(_)
-        if !need_diag && !more_dc {
-          dbs_print(DB_VERBOSE, depth, "Pruning file '\{file.name}'.\n")
-          return if f.command_state == CsFinished {
-            f.update_status
-          } else {
-            UsSuccess
-          }
-        }
-      }
-    None => ()
-  }
-
   while f_opt is Some(f_in) {
     let mut f = f_in
     f.considered = considered.val
-
     let new_status = update_file_1(f, depth)
     f = check_renamed(f)
-
     if new_status != UsSuccess && !keep_going_flag.val {
       return new_status
     }
@@ -417,8 +416,27 @@ async fn update_file(file : File, depth : UInt32) -> UpdateStatus {
     }
     f_opt = f.prev
   }
-
   status
+}
+
+///|
+/// C: update_file() in remake.c
+async fn update_file(file : File, depth : UInt32) -> UpdateStatus {
+  let base = dc_base(file)
+  match update_file_can_prune(file, base) {
+    Some(st) => {
+      if isdb(DB_VERBOSE) {
+        dbs_print(DB_VERBOSE, depth, "Pruning file '\{file.name}'.\n")
+      }
+      return st
+    }
+    None => ()
+  }
+  if file.double_colon is Some(_) || base.prev is Some(_) {
+    return update_file_double_colon(file, depth)
+  }
+  base.considered = considered.val
+  update_file_1(base, depth)
 }
 
 ///|
@@ -465,60 +483,81 @@ async fn complain(file : File) -> Unit {
 }
 
 ///|
-/// C: update_file_1() in remake.c
-async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
-  let mut file = file_in
-  let mut depth = depth_in
-  let mut dep_status = UsSuccess
-  let mut running = false
+priv enum UpdatePreResult {
+  Done(UpdateStatus)
+  Continue(File, File, UInt64, Bool) // (file, ofile, this_mtime, noexist)
+}
 
-  dbs_print(DB_VERBOSE, depth, "Considering target file '\{file.name}'.\n")
+///|
+/// Non-recursive setup phase of update_file_1() (hoisted to shrink recursive async frame).
+async fn update_file_1_pre(
+  file_in : File,
+  depth_in : UInt32,
+) -> UpdatePreResult {
+  let mut file = file_in
+  if isdb(DB_VERBOSE) {
+    dbs_print(DB_VERBOSE, depth_in, "Considering target file '\{file.name}'.\n")
+  }
 
   if file.updated {
     if update_status_rank(file.update_status) > update_status_rank(UsNone) {
-      dbs_print(
-        DB_VERBOSE,
-        depth,
-        "Recently tried and failed to update file '\{file.name}'.\n",
-      )
+      if isdb(DB_VERBOSE) {
+        dbs_print(
+          DB_VERBOSE,
+          depth_in,
+          "Recently tried and failed to update file '\{file.name}'.\n",
+        )
+      }
       if file.no_diag && !file.dontcare {
         complain(file)
       }
-      return file.update_status
+      return Done(file.update_status)
     }
-    dbs_print(
-      DB_VERBOSE,
-      depth,
-      "File '\{file.name}' was considered already.\n",
-    )
-    return UsSuccess
+    if isdb(DB_VERBOSE) {
+      dbs_print(
+        DB_VERBOSE,
+        depth_in,
+        "File '\{file.name}' was considered already.\n",
+      )
+    }
+    return Done(UsSuccess)
   }
 
   match file.command_state {
     CsNotStarted | CsDepsRunning => ()
     CsRunning => {
-      dbs_print(DB_VERBOSE, depth, "Still updating file '\{file.name}'.\n")
-      return UsSuccess
+      if isdb(DB_VERBOSE) {
+        dbs_print(DB_VERBOSE, depth_in, "Still updating file '\{file.name}'.\n")
+      }
+      return Done(UsSuccess)
     }
     CsFinished => {
-      dbs_print(DB_VERBOSE, depth, "Finished updating file '\{file.name}'.\n")
-      return file.update_status
+      if isdb(DB_VERBOSE) {
+        dbs_print(
+          DB_VERBOSE,
+          depth_in,
+          "Finished updating file '\{file.name}'.\n",
+        )
+      }
+      return Done(file.update_status)
     }
   }
 
   file.no_diag = file.dontcare
   start_updating(file)
   let ofile = file
-  depth += 1U
+  let depth = depth_in + 1U
 
   let mut this_mtime = file_mtime(file)
   file = check_renamed(file)
   let mut noexist = this_mtime == NONEXISTENT_MTIME
   if noexist {
-    if file.phony {
-      dbs_print(DB_BASIC, depth, "Target '\{file.name}' is phony.\n")
-    } else {
-      dbs_print(DB_BASIC, depth, "File '\{file.name}' does not exist.\n")
+    if isdb(DB_BASIC) {
+      if file.phony {
+        dbs_print(DB_BASIC, depth, "Target '\{file.name}' is phony.\n")
+      } else {
+        dbs_print(DB_BASIC, depth, "File '\{file.name}' does not exist.\n")
+      }
     }
   } else if is_ordinary_mtime(this_mtime) && file.low_resolution_time {
     let ns = file_timestamp_ns(this_mtime)
@@ -539,26 +578,26 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
     noexist = fmtime == NONEXISTENT_MTIME
     if noexist {
       adfile = check_renamed(adfile)
-      if adfile.phony {
-        dbs_print(
-          DB_BASIC,
-          depth,
-          "Grouped target peer '\{adfile.name}' of file '\{file.name}' is phony.\n",
-        )
-      } else {
-        dbs_print(
-          DB_BASIC,
-          depth,
-          "Grouped target peer '\{adfile.name}' of file '\{file.name}' does not exist.\n",
-        )
+      if isdb(DB_BASIC) {
+        if adfile.phony {
+          dbs_print(
+            DB_BASIC,
+            depth,
+            "Grouped target peer '\{adfile.name}' of file '\{file.name}' is phony.\n",
+          )
+        } else {
+          dbs_print(
+            DB_BASIC,
+            depth,
+            "Grouped target peer '\{adfile.name}' of file '\{file.name}' does not exist.\n",
+          )
+        }
       }
     } else if fmtime < this_mtime {
       this_mtime = fmtime
     }
     ad = ad_dep.next
   }
-
-  let mut must_make = noexist
 
   if !file.phony && file.cmds is None && !file.tried_implicit {
     let _ = try_implicit_rule(file, depth)
@@ -569,11 +608,13 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
       Some(df) =>
         match df.cmds {
           Some(dcmds) => {
-            dbs_print(
-              DB_IMPLICIT,
-              depth,
-              "Using default recipe for '\{file.name}'.\n",
-            )
+            if isdb(DB_IMPLICIT) {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Using default recipe for '\{file.name}'.\n",
+              )
+            }
             file_set_cmds(file, Some(dcmds))
           }
           None => ()
@@ -582,67 +623,66 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
     }
   }
 
-  // Walk deps of file and of any also_make targets.
-  let amake = Dep::new()
-  amake.file = Some(file)
-  amake.next = file.also_make
-  let mut ad_cur : Dep? = Some(amake)
+  Continue(file, ofile, this_mtime, noexist)
+}
 
-  while ad_cur is Some(ad_node) {
-    let target_f = dep_file_resolved(ad_node)
-    ad_cur = ad_node.next
-
-    if second_expansion.val {
-      expand_deps(target_f)
+///|
+/// Synchronous helper: check if any double-colon sibling of `dfile` is running.
+fn is_dc_running(dfile : File) -> Bool {
+  let mut f_dc : File? = Some(dc_base(dfile))
+  while f_dc is Some(fcur) {
+    if fcur.command_state == CsRunning || fcur.command_state == CsDepsRunning {
+      return true
     }
+    f_dc = fcur.prev
+  }
+  false
+}
 
-    let mut lastd : Dep? = None
-    let mut du = target_f.deps
+///|
+/// Circular dependency diagnostic helper (hoisted out of update_file_1 hot loop).
+async fn report_circular_dep(file : File, dfile : File) -> Unit {
+  if warn_error(WtCircularDep) {
+    fatal(None, "circular \{file.name} <- \{dfile.name} dependency detected")
+  }
+  if warn_check(WtCircularDep) {
+    error(None, "circular \{file.name} <- \{dfile.name} dependency dropped")
+  }
+}
 
-    while du is Some(du_node) {
-      let d = match du_node.shuf {
-        Some(s) => s
-        None => du_node
-      }
-
-      if d.wait_here && running {
-        break
-      }
-
-      let mut dfile = dep_file_resolved(d)
+///|
+/// Update intermediate prerequisites of `file` when `must_make || always_make_flag`
+/// (hoisted out of update_file_1 so the common non-intermediate path stays tiny).
+async fn update_file_1_intermediates(
+  file : File,
+  depth : UInt32,
+  dep_status_in : UpdateStatus,
+  running_in : Bool,
+) -> (UpdateStatus, Bool) {
+  let mut dep_status = dep_status_in
+  let mut running = running_in
+  let mut du = file.deps
+  while du is Some(du_node) {
+    let d = match du_node.shuf {
+      Some(s) => s
+      None => du_node
+    }
+    if d.wait_here && running {
+      break
+    }
+    let mut dfile = dep_file_resolved(d)
+    if dfile.intermediate {
       let mtime = file_mtime(dfile)
       dfile = dep_file_resolved(d)
-
-      if is_updating(dfile) {
-        if warn_error(WtCircularDep) {
-          fatal(
-            None,
-            "circular \{file.name} <- \{dfile.name} dependency detected",
-          )
-        }
-        if warn_check(WtCircularDep) {
-          error(
-            None,
-            "circular \{file.name} <- \{dfile.name} dependency dropped",
-          )
-        }
-        match lastd {
-          None => file.deps = du_node.next
-          Some(ld) => ld.next = du_node.next
-        }
-        du = du_node.next
-        continue
-      }
-
       file_set_parent(dfile, Some(file))
-      let maybe_make : Ref[Bool] = { val: must_make, }
 
       let saved_dontcare = dfile.dontcare
       if rebuilding_makefiles.val {
         dfile.dontcare = file.dontcare
       }
 
-      let new_status = check_dep(dfile, depth, this_mtime, maybe_make)
+      dfile.considered = 0U
+      let new_status = update_file(dfile, depth)
       if update_status_gt(new_status, dep_status) {
         dep_status = new_status
       }
@@ -651,18 +691,9 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
         dfile.dontcare = saved_dontcare
       }
 
-      if !d.ignore_mtime {
-        must_make = maybe_make.val
-      }
-
       dfile = dep_file_resolved(d)
-
-      let mut f_dc : File? = Some(dc_base(dfile))
-      while f_dc is Some(fcur) {
-        running = running ||
-          fcur.command_state == CsRunning ||
-          fcur.command_state == CsDepsRunning
-        f_dc = fcur.prev
+      if !running && is_dc_running(dfile) {
+        running = true
       }
 
       if dep_status != UsSuccess && !keep_going_flag.val {
@@ -670,87 +701,47 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
       }
 
       if !running {
-        d.changed = file_mtime(dfile) != mtime || mtime == NONEXISTENT_MTIME
+        d.changed = (file.phony && file.cmds is Some(_)) ||
+          file_mtime(dfile) != mtime
       }
-
-      lastd = Some(du_node)
-      du = du_node.next
     }
+    du = du_node.next
   }
+  (dep_status, running)
+}
 
-  // If this target needs updating, update all intermediate files it depends on.
-  if must_make || always_make_flag.val {
-    let mut du = file.deps
-    while du is Some(du_node) {
-      let d = match du_node.shuf {
-        Some(s) => s
-        None => du_node
-      }
-      if d.wait_here && running {
-        break
-      }
-      let mut dfile = dep_file_resolved(d)
-      if dfile.intermediate {
-        let mtime = file_mtime(dfile)
-        dfile = dep_file_resolved(d)
-        file_set_parent(dfile, Some(file))
-
-        let saved_dontcare = dfile.dontcare
-        if rebuilding_makefiles.val {
-          dfile.dontcare = file.dontcare
-        }
-
-        dfile.considered = 0U
-        let new_status = update_file(dfile, depth)
-        if update_status_gt(new_status, dep_status) {
-          dep_status = new_status
-        }
-
-        if rebuilding_makefiles.val {
-          dfile.dontcare = saved_dontcare
-        }
-
-        dfile = dep_file_resolved(d)
-        let mut f_dc : File? = Some(dc_base(dfile))
-        while f_dc is Some(fcur) {
-          running = running ||
-            fcur.command_state == CsRunning ||
-            fcur.command_state == CsDepsRunning
-          f_dc = fcur.prev
-        }
-
-        if dep_status != UsSuccess && !keep_going_flag.val {
-          break
-        }
-
-        if !running {
-          d.changed = (file.phony && file.cmds is Some(_)) ||
-            file_mtime(dfile) != mtime
-        }
-      }
-      du = du_node.next
-    }
-  }
-
-  finish_updating(file)
-  finish_updating(ofile)
-  depth -= 1U
+///|
+/// Non-recursive finalization phase of update_file_1() (hoisted to shrink recursive async frame).
+async fn update_file_1_post(
+  file : File,
+  depth : UInt32,
+  this_mtime : UInt64,
+  noexist : Bool,
+  must_make_in : Bool,
+  running : Bool,
+  dep_status : UpdateStatus,
+) -> UpdateStatus {
+  let mut must_make = must_make_in
 
   if running {
     set_command_state(file, CsDepsRunning)
-    dbs_print(
-      DB_VERBOSE,
-      depth,
-      "The prerequisites of '\{file.name}' are being made.\n",
-    )
+    if isdb(DB_VERBOSE) {
+      dbs_print(
+        DB_VERBOSE,
+        depth,
+        "The prerequisites of '\{file.name}' are being made.\n",
+      )
+    }
     return UsSuccess
   }
 
-  dbs_print(
-    DB_VERBOSE,
-    depth,
-    "Finished prerequisites of target file '\{file.name}'.\n",
-  )
+  if isdb(DB_VERBOSE) {
+    dbs_print(
+      DB_VERBOSE,
+      depth,
+      "Finished prerequisites of target file '\{file.name}'.\n",
+    )
+  }
 
   if dep_status != UsSuccess {
     file.update_status = if dep_status == UsNone {
@@ -759,7 +750,9 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
       dep_status
     }
     notice_finished_file(file)
-    dbs_print(DB_VERBOSE, depth, "Giving up on target file '\{file.name}'.\n")
+    if isdb(DB_VERBOSE) {
+      dbs_print(DB_VERBOSE, depth, "Giving up on target file '\{file.name}'.\n")
+    }
     if depth == 0U &&
       keep_going_flag.val &&
       !just_print_flag.val &&
@@ -831,29 +824,35 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
 
   if file.double_colon is Some(_) && file.deps is None {
     must_make = true
-    dbs_print(
-      DB_BASIC,
-      depth,
-      "Target '\{file.name}' is double-colon and has no prerequisites.\n",
-    )
+    if isdb(DB_BASIC) {
+      dbs_print(
+        DB_BASIC,
+        depth,
+        "Target '\{file.name}' is double-colon and has no prerequisites.\n",
+      )
+    }
   } else if !noexist &&
     file.is_target &&
     !deps_changed &&
     file.cmds is None &&
     !always_make_flag.val {
     must_make = false
-    dbs_print(
-      DB_VERBOSE,
-      depth,
-      "No recipe for '\{file.name}' and no prerequisites actually changed.\n",
-    )
+    if isdb(DB_VERBOSE) {
+      dbs_print(
+        DB_VERBOSE,
+        depth,
+        "No recipe for '\{file.name}' and no prerequisites actually changed.\n",
+      )
+    }
   } else if !must_make && file.cmds is Some(_) && always_make_flag.val {
     must_make = true
-    dbs_print(
-      DB_VERBOSE,
-      depth,
-      "Making '\{file.name}' due to always-make flag.\n",
-    )
+    if isdb(DB_VERBOSE) {
+      dbs_print(
+        DB_VERBOSE,
+        depth,
+        "Making '\{file.name}' due to always-make flag.\n",
+      )
+    }
   }
 
   if !must_make {
@@ -885,44 +884,202 @@ async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
     return UsSuccess
   }
 
-  dbs_print(DB_BASIC, depth, "Must remake target '\{file.name}'.\n")
+  if isdb(DB_BASIC) {
+    dbs_print(DB_BASIC, depth, "Must remake target '\{file.name}'.\n")
+  }
 
   if file.name != file.hname {
-    db_print(DB_BASIC, "  Ignoring VPATH name '\{file.hname}'.\n")
+    if isdb(DB_BASIC) {
+      db_print(DB_BASIC, "  Ignoring VPATH name '\{file.hname}'.\n")
+    }
     file.ignore_vpath = true
   }
 
   remake_file(file)
 
   if file.command_state != CsFinished {
-    dbs_print(DB_VERBOSE, depth, "Recipe of '\{file.name}' is being run.\n")
+    if isdb(DB_VERBOSE) {
+      dbs_print(DB_VERBOSE, depth, "Recipe of '\{file.name}' is being run.\n")
+    }
     return UsSuccess
   }
 
-  match file.update_status {
-    UsFailed =>
-      dbs_print(
-        DB_BASIC,
-        depth,
-        "Failed to remake target file '\{file.name}'.\n",
-      )
-    UsSuccess =>
-      dbs_print(
-        DB_BASIC,
-        depth,
-        "Successfully remade target file '\{file.name}'.\n",
-      )
-    UsQuestion =>
-      dbs_print(
-        DB_BASIC,
-        depth,
-        "Target file '\{file.name}' needs to be remade under -q.\n",
-      )
-    UsNone => ()
+  if isdb(DB_BASIC) {
+    match file.update_status {
+      UsFailed =>
+        dbs_print(
+          DB_BASIC,
+          depth,
+          "Failed to remake target file '\{file.name}'.\n",
+        )
+      UsSuccess =>
+        dbs_print(
+          DB_BASIC,
+          depth,
+          "Successfully remade target file '\{file.name}'.\n",
+        )
+      UsQuestion =>
+        dbs_print(
+          DB_BASIC,
+          depth,
+          "Target file '\{file.name}' needs to be remade under -q.\n",
+        )
+      UsNone => ()
+    }
   }
 
   file.updated = true
   file.update_status
+}
+
+///|
+/// C: update_file_1() in remake.c
+/// Split into pre / minimal recursive dep walk / post helpers so deep dependency
+/// chains carry only a small async frame per level (even on constrained wasm stacks).
+async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
+  let (file, ofile, this_mtime, noexist) = match
+    update_file_1_pre(file_in, depth_in) {
+    Done(st) => return st
+    Continue(f, of, tm, ne) => (f, of, tm, ne)
+  }
+  let depth = depth_in + 1U
+  let mut dep_status = UsSuccess
+  let mut running = false
+  let mut must_make = noexist
+  let mut has_intermediate = false
+
+  // Walk deps of file and of any also_make targets.
+  let mut ad_cur : Dep? = file.also_make
+  let mut target_f : File? = Some(file)
+
+  while target_f is Some(tf) {
+    if second_expansion.val {
+      expand_deps(tf)
+    }
+
+    let mut lastd : Dep? = None
+    let mut du = tf.deps
+
+    while du is Some(du_node) {
+      let d = match du_node.shuf {
+        Some(s) => s
+        None => du_node
+      }
+
+      if d.wait_here && running {
+        break
+      }
+
+      let mut dfile = dep_file_resolved(d)
+      let mtime = file_mtime(dfile)
+      dfile = dep_file_resolved(d)
+
+      if is_updating(dfile) {
+        report_circular_dep(file, dfile)
+        match lastd {
+          None => file.deps = du_node.next
+          Some(ld) => ld.next = du_node.next
+        }
+        du = du_node.next
+        continue
+      }
+
+      file_set_parent(dfile, Some(file))
+      let saved_dontcare = dfile.dontcare
+      if rebuilding_makefiles.val {
+        dfile.dontcare = file.dontcare
+      }
+
+      let new_status : UpdateStatus = if dfile.phony || !dfile.intermediate {
+        // Inline non-intermediate check_dep + non-double-colon update_file to keep
+        // recursion at 1 small async frame per chain link instead of 3.
+        let odfile = dfile
+        start_updating(odfile)
+        let st : UpdateStatus = match
+          update_file_can_prune(odfile, dc_base(odfile)) {
+          Some(pst) => {
+            if isdb(DB_VERBOSE) {
+              dbs_print(DB_VERBOSE, depth, "Pruning file '\{odfile.name}'.\n")
+            }
+            pst
+          }
+          None =>
+            if odfile.double_colon is Some(_) || dc_base(odfile).prev is Some(_) {
+              update_file_double_colon(odfile, depth)
+            } else {
+              let b = dc_base(odfile)
+              b.considered = considered.val
+              update_file_1(b, depth)
+            }
+        }
+        let mut df2 = check_renamed(odfile)
+        let dm = file_mtime(df2)
+        df2 = check_renamed(df2)
+        if !d.ignore_mtime && (dm == NONEXISTENT_MTIME || dm > this_mtime) {
+          must_make = true
+        }
+        finish_updating(df2)
+        finish_updating(odfile)
+        st
+      } else {
+        has_intermediate = true
+        let maybe_make : Ref[Bool] = { val: must_make, }
+        let st = check_dep(dfile, depth, this_mtime, maybe_make)
+        if !d.ignore_mtime {
+          must_make = maybe_make.val
+        }
+        st
+      }
+
+      if update_status_gt(new_status, dep_status) {
+        dep_status = new_status
+      }
+
+      if rebuilding_makefiles.val {
+        dfile.dontcare = saved_dontcare
+      }
+
+      dfile = dep_file_resolved(d)
+      if !running && is_dc_running(dfile) {
+        running = true
+      }
+
+      if dep_status != UsSuccess && !keep_going_flag.val {
+        break
+      }
+
+      if !running {
+        d.changed = file_mtime(dfile) != mtime || mtime == NONEXISTENT_MTIME
+      }
+
+      lastd = Some(du_node)
+      du = du_node.next
+    }
+
+    match ad_cur {
+      Some(ad_node) => {
+        target_f = Some(dep_file_resolved(ad_node))
+        ad_cur = ad_node.next
+      }
+      None => target_f = None
+    }
+  }
+
+  // If this target needs updating, update any intermediate files it depends on.
+  if has_intermediate && (must_make || always_make_flag.val) {
+    let (st2, run2) = update_file_1_intermediates(
+      file, depth, dep_status, running,
+    )
+    dep_status = st2
+    running = run2
+  }
+
+  finish_updating(file)
+  finish_updating(ofile)
+
+  update_file_1_post(
+    file, depth_in, this_mtime, noexist, must_make, running, dep_status,
+  )
 }
 
 ///|
@@ -1042,6 +1199,105 @@ pub async fn notice_finished_file(file : File) -> Unit {
 }
 
 ///|
+/// Intermediate-file branch of check_dep() (hoisted to shrink check_dep's async frame).
+async fn check_dep_intermediate(
+  file_in : File,
+  depth : UInt32,
+  this_mtime : UInt64,
+  must_make_ptr : Ref[Bool],
+) -> (File, UpdateStatus) {
+  let mut file = file_in
+  let mut dep_status = UsSuccess
+  if !file.phony && file.cmds is None && !file.tried_implicit {
+    let _ = try_implicit_rule(file, depth)
+    file.tried_implicit = true
+  }
+  if file.cmds is None && !file.is_target {
+    match default_file.val {
+      Some(df) =>
+        match df.cmds {
+          Some(dcmds) => {
+            if isdb(DB_IMPLICIT) {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Using default commands for '\{file.name}'.\n",
+              )
+            }
+            file_set_cmds(file, Some(dcmds))
+          }
+          None => ()
+        }
+      None => ()
+    }
+  }
+
+  file = check_renamed(file)
+  let mtime = file_mtime(file)
+  file = check_renamed(file)
+  if mtime != NONEXISTENT_MTIME && mtime > this_mtime {
+    must_make_ptr.val = true
+  } else {
+    let mut deps_running = false
+    if file.command_state != CsRunning {
+      if file.command_state == CsDepsRunning {
+        file.considered = 0U
+      }
+      set_command_state(file, CsNotStarted)
+    }
+
+    if second_expansion.val {
+      expand_deps(file)
+    }
+
+    let mut ld : Dep? = None
+    let mut d = file.deps
+    while d is Some(dep) {
+      let mut dfile = dep_file_resolved(dep)
+      if is_updating(dfile) {
+        error(None, "circular \{file.name} <- \{dfile.name} dependency dropped")
+        match ld {
+          None => {
+            file.deps = dep.next
+            d = file.deps
+          }
+          Some(prev_d) => {
+            prev_d.next = dep.next
+            d = prev_d.next
+          }
+        }
+        continue
+      }
+
+      file_set_parent(dfile, Some(file))
+      let maybe_make : Ref[Bool] = { val: must_make_ptr.val, }
+      let new_status = check_dep(dfile, depth + 1U, this_mtime, maybe_make)
+      if update_status_gt(new_status, dep_status) {
+        dep_status = new_status
+      }
+      if !dep.ignore_mtime {
+        must_make_ptr.val = maybe_make.val
+      }
+      dfile = dep_file_resolved(dep)
+      if dep_status != UsSuccess && !keep_going_flag.val {
+        break
+      }
+      if dfile.command_state == CsRunning ||
+        dfile.command_state == CsDepsRunning {
+        deps_running = true
+      }
+      ld = Some(dep)
+      d = dep.next
+    }
+
+    if deps_running {
+      set_command_state(file, CsDepsRunning)
+    }
+  }
+  (file, dep_status)
+}
+
+///|
 /// C: check_dep() in remake.c
 async fn check_dep(
   file_in : File,
@@ -1064,94 +1320,11 @@ async fn check_dep(
       must_make_ptr.val = true
     }
   } else {
-    // Intermediate file.
-    if !file.phony && file.cmds is None && !file.tried_implicit {
-      let _ = try_implicit_rule(file, depth)
-      file.tried_implicit = true
-    }
-    if file.cmds is None && !file.is_target {
-      match default_file.val {
-        Some(df) =>
-          match df.cmds {
-            Some(dcmds) => {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Using default commands for '\{file.name}'.\n",
-              )
-              file_set_cmds(file, Some(dcmds))
-            }
-            None => ()
-          }
-        None => ()
-      }
-    }
-
-    file = check_renamed(file)
-    let mtime = file_mtime(file)
-    file = check_renamed(file)
-    if mtime != NONEXISTENT_MTIME && mtime > this_mtime {
-      must_make_ptr.val = true
-    } else {
-      let mut deps_running = false
-      if file.command_state != CsRunning {
-        if file.command_state == CsDepsRunning {
-          file.considered = 0U
-        }
-        set_command_state(file, CsNotStarted)
-      }
-
-      if second_expansion.val {
-        expand_deps(file)
-      }
-
-      let mut ld : Dep? = None
-      let mut d = file.deps
-      while d is Some(dep) {
-        let mut dfile = dep_file_resolved(dep)
-        if is_updating(dfile) {
-          error(
-            None,
-            "circular \{file.name} <- \{dfile.name} dependency dropped",
-          )
-          match ld {
-            None => {
-              file.deps = dep.next
-              d = file.deps
-            }
-            Some(prev_d) => {
-              prev_d.next = dep.next
-              d = prev_d.next
-            }
-          }
-          continue
-        }
-
-        file_set_parent(dfile, Some(file))
-        let maybe_make : Ref[Bool] = { val: must_make_ptr.val, }
-        let new_status = check_dep(dfile, depth + 1U, this_mtime, maybe_make)
-        if update_status_gt(new_status, dep_status) {
-          dep_status = new_status
-        }
-        if !dep.ignore_mtime {
-          must_make_ptr.val = maybe_make.val
-        }
-        dfile = dep_file_resolved(dep)
-        if dep_status != UsSuccess && !keep_going_flag.val {
-          break
-        }
-        if dfile.command_state == CsRunning ||
-          dfile.command_state == CsDepsRunning {
-          deps_running = true
-        }
-        ld = Some(dep)
-        d = dep.next
-      }
-
-      if deps_running {
-        set_command_state(file, CsDepsRunning)
-      }
-    }
+    let (f2, st2) = check_dep_intermediate(
+      file, depth, this_mtime, must_make_ptr,
+    )
+    file = f2
+    dep_status = st2
   }
 
   finish_updating(file)

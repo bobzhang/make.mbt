@@ -449,6 +449,80 @@ async fn parse_textint(number : String, msg : String) -> (Int32, String) {
 }
 
 ///|
+/// Synchronous numeric parser returning `Some(n)` if valid Int64, or `None` on syntax/range error.
+fn try_parse_numeric_sync(s : String) -> Int64? {
+  let (beg, end) = strip_whitespace_bounds(s)
+  if beg >= end {
+    return None
+  }
+  let mut i = beg
+  let mut neg = false
+  if s[i] == '-' {
+    neg = true
+    i += 1
+  } else if s[i] == '+' {
+    i += 1
+  }
+  if i >= end || !is_digit(s[i].to_int()) {
+    return None
+  }
+  let mut acc : UInt64 = 0UL
+  let max_pos : UInt64 = 9223372036854775807UL
+  let max_neg : UInt64 = 9223372036854775808UL
+  let limit = if neg { max_neg } else { max_pos }
+  while i < end {
+    let ch = s[i].to_int()
+    if !is_digit(ch) {
+      return None
+    }
+    let d = (ch - '0'.to_int()).to_uint64()
+    if acc > (limit - d) / 10UL {
+      return None
+    }
+    acc = acc * 10UL + d
+    i += 1
+  }
+  if neg {
+    if acc == max_neg {
+      Some(-9223372036854775808L)
+    } else {
+      Some(-acc.reinterpret_as_int64())
+    }
+  } else {
+    Some(acc.reinterpret_as_int64())
+  }
+}
+
+///|
+/// Synchronous arbitrary-precision integer parser for intcmp.
+fn try_parse_textint_sync(number : String) -> (Int32, String)? {
+  let len = number.length()
+  let mut p = next_token_idx(number, 0)
+  if p >= len {
+    return None
+  }
+  let negative = number[p] == '-'
+  if negative || number[p] == '+' {
+    p += 1
+  }
+  let after_sign = p
+  while p < len && number[p] == '0' {
+    p += 1
+  }
+  let numstart = p
+  while p < len && is_digit(number[p].to_int()) {
+    p += 1
+  }
+  let after_number = p
+  if after_number == after_sign || next_token_idx(number, p) < len {
+    return None
+  }
+  let digits = str_slice(number, numstart, after_number)
+  let sign = if digits.length() == 0 { 0 } else if negative { -1 } else { 1 }
+  Some((sign, digits))
+}
+
+///|
 /// C: fold_newlines() in function.c
 /// Converts \r\n and \n to spaces; strips all trailing newlines if trim_newlines,
 /// or at most one trailing newline if !trim_newlines (used by !=).
@@ -985,25 +1059,23 @@ fn func_basename_dir(
 }
 
 ///|
-/// C: expand_builtin_function() in function.c
-async fn expand_builtin_function(
+/// Synchronous evaluation of all non-recursive pure built-in functions.
+/// Returns `Ok(true)` if handled, `Ok(false)` if not a simple pure builtin,
+/// or `Err(())` if an error/warning requires falling back to async.
+fn try_eval_simple_builtin_sync(
   out : StringBuilder,
   argv : Array[String],
-  entry : FuncEntry,
-) -> Unit {
-  let argc = argv.length()
-  if argc < entry.min_args {
-    fatal(
-      expanding_var.val.val,
-      "insufficient number of arguments (\{argc}) to function '\{entry.name}'",
-    )
-  }
-  if argc == 0 {
-    return
-  }
-  match entry.name {
-    "subst" => subst_expand(out, argv[2], argv[0], argv[1], false)
-    "patsubst" => patsubst_expand(out, argv[2], argv[0], argv[1])
+  name : String,
+) -> Result[Bool, Unit] {
+  match name {
+    "subst" => {
+      subst_expand(out, argv[2], argv[0], argv[1], false)
+      Ok(true)
+    }
+    "patsubst" => {
+      patsubst_expand(out, argv[2], argv[0], argv[1])
+      Ok(true)
+    }
     "strip" => {
       let s = argv[0]
       let mut pos = 0
@@ -1012,28 +1084,34 @@ async fn expand_builtin_function(
         if !first {
           out.write_char(' ')
         }
-        out.write_string(str_slice(s, st, en))
+        out.write_substring(s, st, en - st)
         first = false
         pos = en
       }
+      Ok(true)
     }
-    "findstring" =>
+    "findstring" => {
       if str_find_from(argv[1], argv[0], 0) >= 0 {
         out.write_string(argv[0])
       }
-    "filter" => func_filter_filterout(out, argv, true)
-    "filter-out" => func_filter_filterout(out, argv, false)
-    "sort" => func_sort(out, argv)
+      Ok(true)
+    }
+    "filter" => {
+      func_filter_filterout(out, argv, true)
+      Ok(true)
+    }
+    "filter-out" => {
+      func_filter_filterout(out, argv, false)
+      Ok(true)
+    }
+    "sort" => {
+      func_sort(out, argv)
+      Ok(true)
+    }
     "word" => {
-      let mut i = parse_numeric(
-        argv[0],
-        "invalid first argument to 'word' function",
-      )
-      if i < 1L {
-        fatal(
-          expanding_var.val.val,
-          "first argument to 'word' function must be greater than 0",
-        )
+      let mut i = match try_parse_numeric_sync(argv[0]) {
+        Some(n) if n >= 1L => n
+        _ => return Err(())
       }
       let s = argv[1]
       let mut pos = 0
@@ -1041,21 +1119,20 @@ async fn expand_builtin_function(
         pos = en
         i -= 1L
         if i == 0L {
-          out.write_string(str_slice(s, st, en))
+          out.write_substring(s, st, en - st)
           break
         }
       }
+      Ok(true)
     }
     "wordlist" => {
-      let badfirst = "invalid first argument to 'wordlist' function"
-      let badsecond = "invalid second argument to 'wordlist' function"
-      let mut start = parse_numeric(argv[0], badfirst)
-      if start < 1L {
-        fatal(expanding_var.val.val, "\{badfirst}: '\{start}'")
+      let mut start = match try_parse_numeric_sync(argv[0]) {
+        Some(n) if n >= 1L => n
+        _ => return Err(())
       }
-      let stop = parse_numeric(argv[1], badsecond)
-      if stop < 0L {
-        fatal(expanding_var.val.val, "\{badsecond}: '\{stop}'")
+      let stop = match try_parse_numeric_sync(argv[1]) {
+        Some(n) if n >= 0L => n
+        _ => return Err(())
       }
       let mut count = stop - start + 1L
       if count > 0L {
@@ -1084,9 +1161,10 @@ async fn expand_builtin_function(
               None => break
             }
           }
-          out.write_string(str_slice(s, first_start, last_end))
+          out.write_substring(s, first_start, last_end - first_start)
         }
       }
+      Ok(true)
     }
     "words" => {
       let s = argv[0]
@@ -1097,12 +1175,15 @@ async fn expand_builtin_function(
         n += 1U
       }
       out.write_string("\{n}")
+      Ok(true)
     }
-    "firstword" =>
+    "firstword" => {
       match find_next_token(argv[0], 0) {
-        Some((st, en)) => out.write_string(str_slice(argv[0], st, en))
+        Some((st, en)) => out.write_substring(argv[0], st, en - st)
         None => ()
       }
+      Ok(true)
+    }
     "lastword" => {
       let s = argv[0]
       let mut pos = 0
@@ -1114,13 +1195,26 @@ async fn expand_builtin_function(
         pos = en
       }
       if last_s >= 0 {
-        out.write_string(str_slice(s, last_s, last_e))
+        out.write_substring(s, last_s, last_e - last_s)
       }
+      Ok(true)
     }
-    "dir" => func_basename_dir(out, argv, false)
-    "basename" => func_basename_dir(out, argv, true)
-    "notdir" => func_notdir_suffix(out, argv, false)
-    "suffix" => func_notdir_suffix(out, argv, true)
+    "dir" => {
+      func_basename_dir(out, argv, false)
+      Ok(true)
+    }
+    "basename" => {
+      func_basename_dir(out, argv, true)
+      Ok(true)
+    }
+    "notdir" => {
+      func_notdir_suffix(out, argv, false)
+      Ok(true)
+    }
+    "suffix" => {
+      func_notdir_suffix(out, argv, true)
+      Ok(true)
+    }
     "addprefix" => {
       let pfx = argv[0]
       let s = argv[1]
@@ -1131,10 +1225,11 @@ async fn expand_builtin_function(
           out.write_char(' ')
         }
         out.write_string(pfx)
-        out.write_string(str_slice(s, st, en))
+        out.write_substring(s, st, en - st)
         first = false
         pos = en
       }
+      Ok(true)
     }
     "addsuffix" => {
       let sfx = argv[0]
@@ -1145,11 +1240,12 @@ async fn expand_builtin_function(
         if !first {
           out.write_char(' ')
         }
-        out.write_string(str_slice(s, st, en))
+        out.write_substring(s, st, en - st)
         out.write_string(sfx)
         first = false
         pos = en
       }
+      Ok(true)
     }
     "join" => {
       let l1 = argv[0]
@@ -1169,21 +1265,21 @@ async fn expand_builtin_function(
         first = false
         match t1 {
           Some((s, e)) => {
-            out.write_string(str_slice(l1, s, e))
+            out.write_substring(l1, s, e - s)
             p1 = e
           }
           None => ()
         }
         match t2 {
           Some((s, e)) => {
-            out.write_string(str_slice(l2, s, e))
+            out.write_substring(l2, s, e - s)
             p2 = e
           }
           None => ()
         }
       }
+      Ok(true)
     }
-    "wildcard" => out.write_string(string_glob(argv[0]))
     "abspath" => {
       let s = argv[0]
       let mut pos = 0
@@ -1202,26 +1298,554 @@ async fn expand_builtin_function(
           None => ()
         }
       }
+      Ok(true)
     }
-    "realpath" => {
-      let s = argv[0]
-      let mut pos = 0
-      let mut first = true
-      while find_next_token(s, pos) is Some((st, en)) {
-        pos = en
-        let tok = str_slice(s, st, en)
-        match os_realpath(tok) {
-          Some(rp) => {
-            if !first {
-              out.write_char(' ')
-            }
-            out.write_string(rp)
-            first = false
+    "value" => {
+      match lookup_variable_sync(argv[0]) {
+        Ok(Some(v)) => out.write_string(v.value)
+        Ok(None) => ()
+        Err(_) => return Err(())
+      }
+      Ok(true)
+    }
+    "origin" => {
+      match lookup_variable_sync(argv[0]) {
+        Ok(None) => out.write_string("undefined")
+        Ok(Some(v)) =>
+          match v.origin {
+            ODefault => out.write_string("default")
+            OEnv => out.write_string("environment")
+            OFile => out.write_string("file")
+            OEnvOverride => out.write_string("environment override")
+            OCommand => out.write_string("command line")
+            OOverride => out.write_string("override")
+            OAutomatic => out.write_string("automatic")
+            OInvalid => abort("func_origin: invalid origin")
           }
-          None => ()
+        Err(_) => return Err(())
+      }
+      Ok(true)
+    }
+    "flavor" => {
+      match lookup_variable_sync(argv[0]) {
+        Ok(None) => out.write_string("undefined")
+        Ok(Some(v)) =>
+          if v.recursive {
+            out.write_string("recursive")
+          } else {
+            out.write_string("simple")
+          }
+        Err(_) => return Err(())
+      }
+      Ok(true)
+    }
+    _ => Ok(false)
+  }
+}
+
+///|
+/// Synchronous fast paths for control-flow / recursive pure builtins:
+/// `if`, `or`, `and`, `call`, `foreach`, `let`, `intcmp`.
+fn func_if_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let (beg, end) = strip_whitespace_bounds(argv[0])
+  let cond = if beg < end {
+    match try_expand_argument_sync(argv[0], beg, end) {
+      Some(expanded) => expanded.length() > 0
+      None => return false
+    }
+  } else {
+    false
+  }
+  let idx = if cond { 1 } else { 2 }
+  if idx < argv.length() {
+    let branch = argv[idx]
+    if str_index_char(branch, 0, '$'.to_int()) < 0 {
+      out.write_string(branch)
+      return true
+    }
+    return try_expand_string_sync(out, branch)
+  }
+  true
+}
+
+///|
+fn func_or_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  for arg in argv {
+    let (beg, end) = strip_whitespace_bounds(arg)
+    if beg >= end {
+      continue
+    }
+    match try_expand_argument_sync(arg, beg, end) {
+      None => return false
+      Some(expanded) =>
+        if expanded.length() > 0 {
+          out.write_string(expanded)
+          return true
+        }
+    }
+  }
+  true
+}
+
+///|
+fn func_and_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let last_idx = argv.length() - 1
+  for i = 0; i <= last_idx; i = i + 1 {
+    let arg = argv[i]
+    let (beg, end) = strip_whitespace_bounds(arg)
+    if beg >= end {
+      return true
+    }
+    match try_expand_argument_sync(arg, beg, end) {
+      None => return false
+      Some(expanded) => {
+        if expanded.length() == 0 {
+          return true
+        }
+        if i == last_idx {
+          out.write_string(expanded)
         }
       }
     }
+  }
+  true
+}
+
+///|
+fn is_special_local_var(name : String) -> Bool {
+  name == MAKEFLAGS_NAME ||
+  name == ".VARIABLES" ||
+  name == RECIPEPREFIX_NAME ||
+  name == WARNINGS_NAME
+}
+
+///|
+fn func_call_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let arg0 = argv[0]
+  let fstart = next_token_idx(arg0, 0)
+  let fend = end_of_token_idx(arg0, fstart)
+  let fname = str_slice(arg0, fstart, fend)
+  if fname.length() == 0 {
+    return true
+  }
+  match lookup_function(fname, 0) {
+    Some(entry) => {
+      let rest : Array[String] = []
+      for i = 1; i < argv.length(); i = i + 1 {
+        rest.push(argv[i])
+      }
+      return try_expand_builtin_sync(out, rest, entry)
+    }
+    None => ()
+  }
+  let v_opt = match lookup_variable_sync(fname) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  match v_opt {
+    None => !warn_check(WtUndefinedVar)
+    Some(v) => {
+      if v.value.length() == 0 {
+        return true
+      }
+      let _ = push_new_variable_scope()
+      let saved_max = call_max_args.val
+      let saved_exp_count = v.exp_count
+      let arg0_trimmed = str_slice(arg0, 0, fend)
+      let mut i = 0
+      while i < argv.length() {
+        let val = if i == 0 { arg0_trimmed } else { argv[i] }
+        let _ = define_local_auto_variable_sync("\{i}", val)
+        i += 1
+      }
+      while i < saved_max {
+        let _ = define_local_auto_variable_sync("\{i}", "")
+        i += 1
+      }
+      v.exp_count = EXP_COUNT_MAX
+      call_max_args.val = i
+      let ok = try_expand_variable_output_sync(out, fname)
+      call_max_args.val = saved_max
+      v.exp_count = saved_exp_count
+      pop_variable_scope()
+      ok
+    }
+  }
+}
+
+///|
+fn func_foreach_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let varname_raw = match
+    try_expand_argument_sync(argv[0], 0, argv[0].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let list = match try_expand_argument_sync(argv[1], 0, argv[1].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let body = argv[2]
+  let vstart = next_token_idx(varname_raw, 0)
+  let vend = end_of_token_idx(varname_raw, vstart)
+  let vname = str_slice(varname_raw, vstart, vend)
+  if is_special_local_var(vname) ||
+    (warn_check(WtInvalidVar) && string_has_space(vname)) {
+    return false
+  }
+  let _ = push_new_variable_scope()
+  let v = define_local_auto_variable_sync(vname, "")
+  let mut pos = 0
+  let mut first = true
+  let mut ok = true
+  while find_next_token(list, pos) is Some((s, e)) {
+    pos = e
+    v.value = str_slice(list, s, e)
+    let sb = StringBuilder()
+    if !try_expand_string_sync(sb, body) {
+      ok = false
+      break
+    }
+    if !first {
+      out.write_char(' ')
+    }
+    out.write_string(sb.to_string())
+    first = false
+  }
+  pop_variable_scope()
+  ok
+}
+
+///|
+fn func_let_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let varnames = match try_expand_argument_sync(argv[0], 0, argv[0].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let list = match try_expand_argument_sync(argv[1], 0, argv[1].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let body = argv[2]
+  let _ = push_new_variable_scope()
+  let mut vpos = 0
+  let mut lpos = 0
+  let mut cur_var = find_next_token(varnames, vpos)
+  while cur_var is Some((vs, ve)) {
+    vpos = next_token_idx(varnames, ve)
+    let vname = str_slice(varnames, vs, ve)
+    if is_special_local_var(vname) ||
+      (warn_check(WtInvalidVar) && string_has_space(vname)) {
+      pop_variable_scope()
+      return false
+    }
+    if vpos < varnames.length() {
+      match find_next_token(list, lpos) {
+        Some((ls, le)) => {
+          let word = str_slice(list, ls, le)
+          lpos = if le < list.length() { le + 1 } else { le }
+          let _ = define_local_auto_variable_sync(vname, word)
+        }
+        None => {
+          let _ = define_local_auto_variable_sync(vname, "")
+        }
+      }
+      cur_var = find_next_token(varnames, vpos)
+    } else {
+      let rem_start = next_token_idx(list, lpos)
+      let rem = str_slice(list, rem_start, list.length())
+      let _ = define_local_auto_variable_sync(vname, rem)
+      break
+    }
+  }
+  let ok = try_expand_string_sync(out, body)
+  pop_variable_scope()
+  ok
+}
+
+///|
+fn func_intcmp_sync(out : StringBuilder, argv : Array[String]) -> Bool {
+  let lhs_str = match try_expand_argument_sync(argv[0], 0, argv[0].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let rhs_str = match try_expand_argument_sync(argv[1], 0, argv[1].length()) {
+    Some(s) => s
+    None => return false
+  }
+  let (lsign, ldigits) = match try_parse_textint_sync(lhs_str) {
+    Some(p) => p
+    None => return false
+  }
+  let (rsign, rdigits) = match try_parse_textint_sync(rhs_str) {
+    Some(p) => p
+    None => return false
+  }
+  let mut cmp = lsign - rsign
+  if cmp == 0 {
+    let llen = ldigits.length()
+    let rlen = rdigits.length()
+    cmp = if llen > rlen { 1 } else if llen < rlen { -1 } else { 0 }
+    if cmp == 0 {
+      cmp = alpha_compare(ldigits, rdigits)
+    }
+    if lsign < 0 {
+      cmp = -cmp
+    }
+  }
+  let argc = argv.length()
+  if argc == 2 {
+    if cmp == 0 {
+      if lsign < 0 {
+        out.write_char('-')
+      }
+      if lsign == 0 {
+        out.write_char('0')
+      } else {
+        out.write_string(ldigits)
+      }
+    }
+    return true
+  }
+  let chosen_idx = if cmp < 0 {
+    2
+  } else if cmp == 0 {
+    3
+  } else if argc >= 5 {
+    4
+  } else {
+    3
+  }
+  if chosen_idx < argc {
+    return try_expand_string_sync(out, argv[chosen_idx])
+  }
+  true
+}
+
+///|
+fn try_expand_builtin_sync(
+  out : StringBuilder,
+  argv : Array[String],
+  entry : FuncEntry,
+) -> Bool {
+  let argc = argv.length()
+  if argc < entry.min_args {
+    return false
+  }
+  if argc == 0 {
+    return true
+  }
+  match try_eval_simple_builtin_sync(out, argv, entry.name) {
+    Ok(true) => true
+    Err(_) => false
+    Ok(false) =>
+      match entry.name {
+        "if" => func_if_sync(out, argv)
+        "or" => func_or_sync(out, argv)
+        "and" => func_and_sync(out, argv)
+        "call" => func_call_sync(out, argv)
+        "foreach" => func_foreach_sync(out, argv)
+        "let" => func_let_sync(out, argv)
+        "intcmp" => func_intcmp_sync(out, argv)
+        _ => false
+      }
+  }
+}
+
+///|
+/// Synchronous fast path for `handle_function`.
+/// Returns `>= 0` (close paren index) if handled synchronously,
+/// `-1` if not a built-in function name, or `-2` if async fallback is required.
+pub fn try_handle_function_sync(
+  out : StringBuilder,
+  s : String,
+  open_idx : Int32,
+) -> Int32 {
+  let openparen = s[open_idx].to_int()
+  let closeparen = if openparen == '('.to_int() {
+    ')'.to_int()
+  } else {
+    '}'.to_int()
+  }
+  let name_start = open_idx + 1
+  let entry = match lookup_function(s, name_start) {
+    Some(e) => e
+    None => return -1
+  }
+  match entry.name {
+    "wildcard"
+    | "realpath"
+    | "eval"
+    | "shell"
+    | "error"
+    | "warning"
+    | "info"
+    | "file" => return -2
+    _ => ()
+  }
+  let len = s.length()
+  let beg = next_token_idx(s, name_start + entry.name.length())
+  let mut count = 0
+  let mut end = beg
+  while end < len {
+    let ch = s[end].to_int()
+    if ch == openparen {
+      count += 1
+    } else if ch == closeparen {
+      count -= 1
+      if count < 0 {
+        break
+      }
+    }
+    end += 1
+  }
+  if count >= 0 {
+    return -2
+  }
+  let argv : Array[String] = []
+  let mut p = beg
+  let mut nargs = 0
+  while p <= end {
+    nargs += 1
+    let next_comma = if entry.max_args > 0 && nargs == entry.max_args {
+      -1
+    } else {
+      find_next_argument(openparen, closeparen, s, p, end)
+    }
+    let next = if next_comma < 0 { end } else { next_comma }
+    if entry.expand_args {
+      match try_expand_argument_sync(s, p, next) {
+        Some(a) => argv.push(a)
+        None => return -2
+      }
+    } else {
+      argv.push(str_slice(s, p, next))
+    }
+    p = next + 1
+  }
+  if try_expand_builtin_sync(out, argv, entry) {
+    end
+  } else {
+    -2
+  }
+}
+
+///|
+async fn func_word_async(out : StringBuilder, argv : Array[String]) -> Unit {
+  let mut i = parse_numeric(
+    argv[0],
+    "invalid first argument to 'word' function",
+  )
+  if i < 1L {
+    fatal(
+      expanding_var.val.val,
+      "first argument to 'word' function must be greater than 0",
+    )
+  }
+  let s = argv[1]
+  let mut pos = 0
+  while find_next_token(s, pos) is Some((st, en)) {
+    pos = en
+    i -= 1L
+    if i == 0L {
+      out.write_substring(s, st, en - st)
+      break
+    }
+  }
+}
+
+///|
+async fn func_wordlist_async(out : StringBuilder, argv : Array[String]) -> Unit {
+  let badfirst = "invalid first argument to 'wordlist' function"
+  let badsecond = "invalid second argument to 'wordlist' function"
+  let mut start = parse_numeric(argv[0], badfirst)
+  if start < 1L {
+    fatal(expanding_var.val.val, "\{badfirst}: '\{start}'")
+  }
+  let stop = parse_numeric(argv[1], badsecond)
+  if stop < 0L {
+    fatal(expanding_var.val.val, "\{badsecond}: '\{stop}'")
+  }
+  let mut count = stop - start + 1L
+  if count > 0L {
+    let s = argv[2]
+    let mut pos = 0
+    let mut first_start = -1
+    let mut last_end = -1
+    while find_next_token(s, pos) is Some((st, en)) {
+      pos = en
+      start -= 1L
+      if start == 0L {
+        first_start = st
+        last_end = en
+        break
+      }
+    }
+    if first_start >= 0 {
+      count -= 1L
+      while count > 0L {
+        match find_next_token(s, pos) {
+          Some((_, en)) => {
+            pos = en
+            last_end = en
+            count -= 1L
+          }
+          None => break
+        }
+      }
+      out.write_substring(s, first_start, last_end - first_start)
+    }
+  }
+}
+
+///|
+async fn func_realpath_async(out : StringBuilder, argv : Array[String]) -> Unit {
+  let s = argv[0]
+  let mut pos = 0
+  let mut first = true
+  while find_next_token(s, pos) is Some((st, en)) {
+    pos = en
+    let tok = str_slice(s, st, en)
+    match os_realpath(tok) {
+      Some(rp) => {
+        if !first {
+          out.write_char(' ')
+        }
+        out.write_string(rp)
+        first = false
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+/// C: expand_builtin_function() in function.c
+/// Delegates pure non-recursive builtins to `try_eval_simple_builtin_sync` so the
+/// async frame stays minimal.
+async fn expand_builtin_function(
+  out : StringBuilder,
+  argv : Array[String],
+  entry : FuncEntry,
+) -> Unit {
+  let argc = argv.length()
+  if argc < entry.min_args {
+    fatal(
+      expanding_var.val.val,
+      "insufficient number of arguments (\{argc}) to function '\{entry.name}'",
+    )
+  }
+  if argc == 0 {
+    return
+  }
+  match try_eval_simple_builtin_sync(out, argv, entry.name) {
+    Ok(true) => return
+    _ => ()
+  }
+  match entry.name {
+    "word" => func_word_async(out, argv)
+    "wordlist" => func_wordlist_async(out, argv)
+    "wildcard" => out.write_string(string_glob(argv[0]))
+    "realpath" => func_realpath_async(out, argv)
     "if" => func_if(out, argv)
     "or" => func_or(out, argv)
     "and" => func_and(out, argv)

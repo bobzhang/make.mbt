@@ -245,6 +245,8 @@ pub async fn define_automatic_variables() -> Unit
 
 pub async fn define_default_variables() -> Unit
 
+pub fn define_local_auto_variable_sync(String, String) -> Variable
+
 pub async fn define_makeflags(Bool) -> Variable
 
 pub async fn define_variable(String, String, VariableOrigin, Bool) -> Variable
@@ -480,6 +482,8 @@ pub async fn lookup_variable(String) -> Variable?
 pub async fn lookup_variable_for_file(String, TargetVars?) -> Variable?
 
 pub async fn lookup_variable_in_set(String, VariableSet) -> Variable?
+
+pub fn lookup_variable_sync(String) -> Result[Variable?, Unit]
 
 pub async fn main_die_cleanup(Int32) -> Unit
 
@@ -861,7 +865,17 @@ pub fn to_lower_ascii(Int32) -> Int32
 
 pub let touch_flag : @ref.Ref[Bool]
 
+pub fn try_expand_argument_sync(String, Int32, Int32) -> String?
+
+pub fn try_expand_string_sync(StringBuilder, String) -> Bool
+
+pub fn try_expand_variable_output_sync(StringBuilder, String) -> Bool
+
+pub fn try_handle_function_sync(StringBuilder, String, Int32) -> Int32
+
 pub async fn try_implicit_rule(File, UInt32) -> Bool
+
+pub fn try_recursively_expand_sync(Variable) -> String?
 
 pub async fn try_variable_definition(Floc?, String, VariableOrigin, VariableScope) -> Variable?
 

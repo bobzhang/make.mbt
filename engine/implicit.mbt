@@ -84,6 +84,288 @@ pub async fn try_implicit_rule(file : File, depth : UInt32) -> Bool {
 }
 
 ///|
+/// Non-recursive rule-matching and shortest-stem sorting hoisted out of pattern_search().
+async fn pattern_search_collect_rules(
+  filename : String,
+  namelen : Int32,
+  lastslash : Int32,
+  pathlen : Int32,
+  depth : UInt32,
+  recursions : UInt32,
+) -> Array[TryRule] {
+  let tryrules : Array[TryRule] = []
+  let mut specific_rule_matched = false
+
+  let mut rcur = pattern_rules.val
+  while rcur is Some(rule) {
+    if rule.deps is Some(_) && rule.cmds is None {
+      rcur = rule.next
+      continue
+    }
+    if rule.in_use {
+      if isdb(DB_IMPLICIT) {
+        dbs_print(
+          DB_IMPLICIT,
+          depth,
+          "Avoiding implicit rule recursion for rule '\{get_rule_defn(rule)}'.\n",
+        )
+      }
+      rcur = rule.next
+      continue
+    }
+
+    for ti = 0; ti < rule.num; ti = ti + 1 {
+      let target = rule.targets[ti]
+      let suffix = rule.suffixes[ti]
+      let pct = rule.percent_idxs[ti]
+
+      if recursions > 0U && target.length() == 1 && !rule.terminal {
+        continue
+      }
+      if rule.lens[ti] > namelen {
+        continue
+      }
+
+      let mut stem_start = pct
+      let mut stemlen = namelen - rule.lens[ti] + 1
+      let check_lastslash = lastslash >= 0 &&
+        str_index_char(target, 0, '/'.to_int()) < 0
+
+      if check_lastslash {
+        if pathlen > stemlen {
+          continue
+        }
+        stemlen -= pathlen
+        stem_start += pathlen
+      }
+
+      if check_lastslash {
+        if pct > 0 &&
+          str_slice(target, 0, pct) != str_slice(filename, pathlen, stem_start) {
+          continue
+        }
+      } else if pct > 0 &&
+        str_slice(target, 0, pct) != str_slice(filename, 0, pct) {
+        continue
+      }
+
+      if str_slice(filename, stem_start + stemlen, namelen) != suffix {
+        continue
+      }
+
+      if target.length() != 1 {
+        specific_rule_matched = true
+      }
+
+      if rule.deps is None && rule.cmds is None {
+        continue
+      }
+
+      tryrules.push({
+        rule: Some(rule),
+        matches: ti,
+        stemlen: stemlen + (if check_lastslash { pathlen } else { 0 }),
+        order: tryrules.length(),
+        checked_lastslash: check_lastslash,
+      })
+    }
+    rcur = rule.next
+  }
+
+  let nrules = tryrules.length()
+  if nrules > 1 {
+    tryrules.sort_by(fn(r1, r2) {
+      let c = r1.stemlen - r2.stemlen
+      if c != 0 {
+        c
+      } else {
+        r1.order - r2.order
+      }
+    })
+  }
+
+  if specific_rule_matched {
+    for ri = 0; ri < nrules; ri = ri + 1 {
+      match tryrules[ri].rule {
+        Some(r) =>
+          if !r.terminal {
+            for j = 0; j < r.num; j = j + 1 {
+              if r.targets[j].length() == 1 {
+                tryrules[ri].rule = None
+                break
+              }
+            }
+          }
+        None => ()
+      }
+    }
+  }
+  tryrules
+}
+
+///|
+/// Non-recursive installation of a matched pattern rule (hoisted out of pattern_search()).
+async fn pattern_search_install_rule(
+  file : File,
+  filename : String,
+  pathdir : String,
+  depth : UInt32,
+  recursions : UInt32,
+  rule : Rule,
+  found_try : TryRule,
+  deplist : Array[PatDep],
+  found_stem_start : Int32,
+  found_stemlen : Int32,
+) -> Unit {
+  if recursions > 0U {
+    file.name = rule.targets[found_try.matches]
+  }
+
+  for idx = deplist.length() - 1; idx >= 0; idx = idx - 1 {
+    let pat = deplist[idx]
+    match pat.file {
+      Some(imf) => {
+        let f = match lookup_file(imf.name) {
+          Some(existing) => existing
+          None => enter_file(imf.name)
+        }
+        f.deps = imf.deps
+        file_set_cmds(f, imf.cmds)
+        f.stem = imf.stem
+        let f_vars_ref : Ref[VariableSetList?] = { val: f.vars.variables, }
+        merge_variable_set_lists(f_vars_ref, imf.vars.variables)
+        f.vars.variables = f_vars_ref.val
+        f.vars.pat_variables = imf.vars.pat_variables
+        f.vars.pat_searched = imf.vars.pat_searched
+        f.also_make = imf.also_make
+        f.is_target = true
+        f.is_explicit = f.is_explicit || imf.is_explicit || pat.is_explicit
+        f.notintermediate = f.notintermediate ||
+          imf.notintermediate ||
+          no_intermediates.val
+        f.intermediate = f.intermediate ||
+          (!f.is_explicit && !f.notintermediate)
+        f.tried_implicit = true
+
+        match pat.pattern {
+          Some(pstr) =>
+            match lookup_file(pstr) {
+              Some(pf) => if pf.precious { f.precious = true }
+              None => ()
+            }
+          None => ()
+        }
+
+        let mut dcur = f.deps
+        while dcur is Some(dep) {
+          let df = enter_file(dep_name(dep))
+          dep.file = Some(df)
+          dep.name = None
+          if dep.changed {
+            df.tried_implicit = true
+          }
+          dcur = dep.next
+        }
+      }
+      None => ()
+    }
+
+    let dep = Dep::new()
+    dep.ignore_mtime = pat.ignore_mtime
+    dep.is_explicit = pat.is_explicit
+    dep.ignore_automatic_vars = pat.ignore_automatic_vars
+    dep.wait_here = pat.wait_here
+    if recursions > 0U {
+      dep.name = Some(pat.name)
+    } else {
+      let df = match lookup_file(pat.name) {
+        Some(existing) => existing
+        None => enter_file(pat.name)
+      }
+      dep.file = Some(df)
+    }
+
+    if pat.file is None && rule.terminal {
+      match dep.file {
+        None => dep.changed = true
+        Some(df) => df.tried_implicit = true
+      }
+    }
+
+    dep.next = file.deps
+    file.deps = Some(dep)
+    file.was_shuffled = false
+  }
+
+  if !file.was_shuffled {
+    shuffle_deps_recursive(file.deps)
+  }
+
+  let stem_slice = str_slice(
+    filename,
+    found_stem_start,
+    found_stem_start + found_stemlen,
+  )
+  let full_stem = if found_try.checked_lastslash {
+    pathdir + stem_slice
+  } else {
+    stem_slice
+  }
+  file.stem = Some(full_stem)
+
+  file_set_cmds(file, rule.cmds)
+  file.is_target = true
+
+  match lookup_file(rule.targets[found_try.matches]) {
+    Some(pf) => {
+      if pf.precious {
+        file.precious = true
+      }
+      if pf.notintermediate || no_intermediates.val {
+        file.notintermediate = true
+      }
+    }
+    None => ()
+  }
+
+  if rule.num > 1 {
+    for ti = 0; ti < rule.num; ti = ti + 1 {
+      if ti != found_try.matches {
+        let t = rule.targets[ti]
+        let pct = rule.percent_idxs[ti]
+        let nm = str_slice(t, 0, pct) + full_stem + rule.suffixes[ti]
+        let new_dep = Dep::new(name=nm)
+        let nf = enter_file(nm)
+        new_dep.file = Some(nf)
+        new_dep.next = file.also_make
+
+        match lookup_file(t) {
+          Some(pf) => {
+            if pf.precious {
+              nf.precious = true
+            }
+            if pf.notintermediate || no_intermediates.val {
+              nf.notintermediate = true
+            }
+          }
+          None => ()
+        }
+        nf.is_target = true
+        file.also_make = Some(new_dep)
+      }
+    }
+  }
+
+  if isdb(DB_IMPLICIT) {
+    dbs_print(
+      DB_IMPLICIT,
+      depth - 1U,
+      "Found implicit rule '\{get_rule_defn(rule)}' for '\{filename}'.\n",
+    )
+  }
+}
+
+///|
 /// C: pattern_search() in implicit.c
 async fn pattern_search(
   file : File,
@@ -123,127 +405,19 @@ async fn pattern_search(
   let pathlen = if lastslash >= 0 { lastslash + 1 } else { 0 }
   let pathdir = if pathlen > 0 { str_slice(filename, 0, pathlen) } else { "" }
 
-  // First see which pattern rules match this target and may be considered.
-  let tryrules : Array[TryRule] = []
-  let mut specific_rule_matched = false
-
-  let mut rcur = pattern_rules.val
-  while rcur is Some(rule) {
-    // If the pattern rule has deps but no commands, ignore it (cancelled rule).
-    if rule.deps is Some(_) && rule.cmds is None {
-      rcur = rule.next
-      continue
-    }
-    if rule.in_use {
-      dbs_print(
-        DB_IMPLICIT,
-        depth,
-        "Avoiding implicit rule recursion for rule '\{get_rule_defn(rule)}'.\n",
-      )
-      rcur = rule.next
-      continue
-    }
-
-    for ti = 0; ti < rule.num; ti = ti + 1 {
-      let target = rule.targets[ti]
-      let suffix = rule.suffixes[ti]
-      let pct = rule.percent_idxs[ti]
-
-      // Rules that match any filename (%) and are not terminal are ignored if recursing.
-      if recursions > 0U && target.length() == 1 && !rule.terminal {
-        continue
-      }
-      if rule.lens[ti] > namelen {
-        continue
-      }
-
-      let mut stem_start = pct
-      let mut stemlen = namelen - rule.lens[ti] + 1
-      let check_lastslash = lastslash >= 0 &&
-        str_index_char(target, 0, '/'.to_int()) < 0
-
-      if check_lastslash {
-        if pathlen > stemlen {
-          continue
-        }
-        stemlen -= pathlen
-        stem_start += pathlen
-      }
-
-      // Check prefix before stem.
-      if check_lastslash {
-        if pct > 0 &&
-          str_slice(target, 0, pct) != str_slice(filename, pathlen, stem_start) {
-          continue
-        }
-      } else if pct > 0 &&
-        str_slice(target, 0, pct) != str_slice(filename, 0, pct) {
-        continue
-      }
-
-      // Check suffix after stem.
-      if str_slice(filename, stem_start + stemlen, namelen) != suffix {
-        continue
-      }
-
-      if target.length() != 1 {
-        specific_rule_matched = true
-      }
-
-      // A rule with no deps and no cmds exists solely to set specific_rule_matched.
-      if rule.deps is None && rule.cmds is None {
-        continue
-      }
-
-      tryrules.push({
-        rule: Some(rule),
-        matches: ti,
-        stemlen: stemlen + (if check_lastslash { pathlen } else { 0 }),
-        order: tryrules.length(),
-        checked_lastslash: check_lastslash,
-      })
-    }
-    rcur = rule.next
-  }
-
+  let tryrules = pattern_search_collect_rules(
+    filename, namelen, lastslash, pathlen, depth, recursions,
+  )
   let nrules = tryrules.length()
   if nrules == 0 {
-    dbs_print(
-      DB_IMPLICIT,
-      depth - 1U,
-      "No implicit rule found for '\{filename}'.\n",
-    )
-    return false
-  }
-
-  // Sort rules by shortest stem first, stable via order.
-  if nrules > 1 {
-    tryrules.sort_by(fn(r1, r2) {
-      let c = r1.stemlen - r2.stemlen
-      if c != 0 {
-        c
-      } else {
-        r1.order - r2.order
-      }
-    })
-  }
-
-  // Retroactively reject any non-terminal match-anything rules if a specific rule matched.
-  if specific_rule_matched {
-    for ri = 0; ri < nrules; ri = ri + 1 {
-      match tryrules[ri].rule {
-        Some(r) =>
-          if !r.terminal {
-            for j = 0; j < r.num; j = j + 1 {
-              if r.targets[j].length() == 1 {
-                tryrules[ri].rule = None
-                break
-              }
-            }
-          }
-        None => ()
-      }
+    if isdb(DB_IMPLICIT) {
+      dbs_print(
+        DB_IMPLICIT,
+        depth - 1U,
+        "No implicit rule found for '\{filename}'.\n",
+      )
     }
+    return false
   }
 
   let deplist : Array[PatDep] = []
@@ -706,154 +880,17 @@ async fn pattern_search(
     }
   }
 
-  let found_try = tryrules[found_ri]
-
-  // If recursing, store the matching pattern in file.name for upper levels.
-  if recursions > 0U {
-    file.name = rule.targets[found_try.matches]
-  }
-
-  // Convert deplist in reverse order into entries on file.deps (prepended).
-  for idx = deplist.length() - 1; idx >= 0; idx = idx - 1 {
-    let pat = deplist[idx]
-    match pat.file {
-      Some(imf) => {
-        let f = match lookup_file(imf.name) {
-          Some(existing) => existing
-          None => enter_file(imf.name)
-        }
-        f.deps = imf.deps
-        file_set_cmds(f, imf.cmds)
-        f.stem = imf.stem
-        let f_vars_ref : Ref[VariableSetList?] = { val: f.vars.variables, }
-        merge_variable_set_lists(f_vars_ref, imf.vars.variables)
-        f.vars.variables = f_vars_ref.val
-        f.vars.pat_variables = imf.vars.pat_variables
-        f.vars.pat_searched = imf.vars.pat_searched
-        f.also_make = imf.also_make
-        f.is_target = true
-        f.is_explicit = f.is_explicit || imf.is_explicit || pat.is_explicit
-        f.notintermediate = f.notintermediate ||
-          imf.notintermediate ||
-          no_intermediates.val
-        f.intermediate = f.intermediate ||
-          (!f.is_explicit && !f.notintermediate)
-        f.tried_implicit = true
-
-        match pat.pattern {
-          Some(pstr) =>
-            match lookup_file(pstr) {
-              Some(pf) => if pf.precious { f.precious = true }
-              None => ()
-            }
-          None => ()
-        }
-
-        let mut dcur = f.deps
-        while dcur is Some(dep) {
-          let df = enter_file(dep_name(dep))
-          dep.file = Some(df)
-          dep.name = None
-          if dep.changed {
-            df.tried_implicit = true
-          }
-          dcur = dep.next
-        }
-      }
-      None => ()
-    }
-
-    let dep = Dep::new()
-    dep.ignore_mtime = pat.ignore_mtime
-    dep.is_explicit = pat.is_explicit
-    dep.ignore_automatic_vars = pat.ignore_automatic_vars
-    dep.wait_here = pat.wait_here
-    if recursions > 0U {
-      dep.name = Some(pat.name)
-    } else {
-      let df = match lookup_file(pat.name) {
-        Some(existing) => existing
-        None => enter_file(pat.name)
-      }
-      dep.file = Some(df)
-    }
-
-    if pat.file is None && rule.terminal {
-      match dep.file {
-        None => dep.changed = true
-        Some(df) => df.tried_implicit = true
-      }
-    }
-
-    dep.next = file.deps
-    file.deps = Some(dep)
-    file.was_shuffled = false
-  }
-
-  if !file.was_shuffled {
-    shuffle_deps_recursive(file.deps)
-  }
-
-  let stem_slice = str_slice(
+  pattern_search_install_rule(
+    file,
     filename,
+    pathdir,
+    depth,
+    recursions,
+    rule,
+    tryrules[found_ri],
+    deplist,
     found_stem_start,
-    found_stem_start + found_stemlen,
-  )
-  let full_stem = if found_try.checked_lastslash {
-    pathdir + stem_slice
-  } else {
-    stem_slice
-  }
-  file.stem = Some(full_stem)
-
-  file_set_cmds(file, rule.cmds)
-  file.is_target = true
-
-  match lookup_file(rule.targets[found_try.matches]) {
-    Some(pf) => {
-      if pf.precious {
-        file.precious = true
-      }
-      if pf.notintermediate || no_intermediates.val {
-        file.notintermediate = true
-      }
-    }
-    None => ()
-  }
-
-  // If this rule builds other targets too, put them in file.also_make.
-  if rule.num > 1 {
-    for ti = 0; ti < rule.num; ti = ti + 1 {
-      if ti != found_try.matches {
-        let t = rule.targets[ti]
-        let pct = rule.percent_idxs[ti]
-        let nm = str_slice(t, 0, pct) + full_stem + rule.suffixes[ti]
-        let new_dep = Dep::new(name=nm)
-        let nf = enter_file(nm)
-        new_dep.file = Some(nf)
-        new_dep.next = file.also_make
-
-        match lookup_file(t) {
-          Some(pf) => {
-            if pf.precious {
-              nf.precious = true
-            }
-            if pf.notintermediate || no_intermediates.val {
-              nf.notintermediate = true
-            }
-          }
-          None => ()
-        }
-        nf.is_target = true
-        file.also_make = Some(new_dep)
-      }
-    }
-  }
-
-  dbs_print(
-    DB_IMPLICIT,
-    depth - 1U,
-    "Found implicit rule '\{get_rule_defn(rule)}' for '\{filename}'.\n",
+    found_stemlen,
   )
   true
 }

@@ -552,6 +552,65 @@ fn lookup_special_var(v : Variable) -> Variable {
 }
 
 ///|
+fn string_has_space(name : String) -> Bool {
+  let len = name.length()
+  for i = 0; i < len; i = i + 1 {
+    if is_space(name[i].to_int()) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Synchronous lookup_variable fast path (returns Err(()) only if WtInvalidRef warning would fire).
+pub fn lookup_variable_sync(name : String) -> Result[Variable?, Unit] {
+  if warn_check(WtInvalidRef) && string_has_space(name) {
+    return Err(())
+  }
+  let mut cur : VariableSetList? = Some(current_variable_set_list.val)
+  let mut is_parent = false
+  while cur is Some(sl) {
+    match sl.set.table.get(name) {
+      Some(v) =>
+        if !is_parent || !v.private_var {
+          return Ok(Some(if v.special { lookup_special_var(v) } else { v }))
+        }
+      None => ()
+    }
+    is_parent = is_parent || sl.next_is_parent
+    cur = sl.next
+  }
+  Ok(None)
+}
+
+///|
+/// Synchronous fast path for defining a local automatic variable (e.g. $(0), $(1) in $(call),
+/// or loop var in $(foreach)/$(let)) inside a freshly pushed local VariableSet.
+pub fn define_local_auto_variable_sync(
+  name : String,
+  value : String,
+) -> Variable {
+  let set = current_variable_set_list.val.set
+  match set.table.get(name) {
+    Some(v) => {
+      v.value = value
+      v.origin = OAutomatic
+      v.recursive = false
+      v.append = false
+      v.private_var = false
+      v
+    }
+    None => {
+      let v = Variable::new(name, value)
+      v.origin = OAutomatic
+      set.table[name] = v
+      v
+    }
+  }
+}
+
+///|
 /// C: lookup_variable() in variable.c
 pub async fn lookup_variable(name : String) -> Variable? {
   check_variable_reference(name)
