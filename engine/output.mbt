@@ -1,0 +1,346 @@
+// Diagnostic formatting and output (port of output.c / output.h).
+
+///|
+/// Exit status constants matching makeint.h.
+pub const MAKE_SUCCESS : Int32 = 0
+
+///|
+pub const MAKE_TROUBLE : Int32 = 1
+
+///|
+pub const MAKE_FAILURE : Int32 = 2
+
+///|
+pub const OUTPUT_SYNC_NONE : Int32 = 0
+
+///|
+pub const OUTPUT_SYNC_LINE : Int32 = 1
+
+///|
+pub const OUTPUT_SYNC_TARGET : Int32 = 2
+
+///|
+pub const OUTPUT_SYNC_RECURSE : Int32 = 3
+
+///|
+/// Exception raised by fatal() / die() so unit tests can catch exits cleanly
+/// while run_main() converts it into os_exit(code).
+pub suberror MakeExit {
+  MakeExit(Int32)
+}
+
+///|
+/// File location for diagnostics (floc in makeint.h).
+pub(all) struct Floc {
+  filenm : String?
+  lineno : UInt64
+  offset : UInt64
+}
+
+///|
+pub fn Floc::new(
+  filenm : String?,
+  lineno : UInt64,
+  offset~ : UInt64 = 0UL,
+) -> Floc {
+  { filenm, lineno, offset, }
+}
+
+///|
+pub fn Floc::copy(self : Floc) -> Floc {
+  { filenm: self.filenm, lineno: self.lineno, offset: self.offset, }
+}
+
+///|
+/// Core global flags and state (makeint.h / main.c / output.c).
+pub let program : Ref[String] = { val: "make", }
+
+///|
+pub let makelevel : Ref[UInt32] = { val: 0U, }
+
+///|
+pub let starting_directory : Ref[String?] = { val: None, }
+
+///|
+pub let reading_file : Ref[Floc?] = { val: None, }
+
+///|
+/// Mirrors C `const floc **expanding_var = &reading_file;`.
+pub let expanding_var : Ref[Ref[Floc?]] = { val: reading_file, }
+
+///|
+pub let stdio_traced : Ref[Bool] = { val: false, }
+
+///|
+pub let print_data_base_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let print_directory_flag : Ref[Int32] = { val: -1, } // -1 = default, 0 = no, 1 = yes
+
+///|
+pub let output_sync : Ref[Int32] = { val: OUTPUT_SYNC_NONE, }
+
+///|
+pub let posix_pedantic : Ref[Bool] = { val: false, }
+
+///|
+pub let env_overrides : Ref[Bool] = { val: false, }
+
+///|
+pub let just_print_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let run_silent : Ref[Bool] = { val: false, }
+
+///|
+pub let ignore_errors_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let keep_going_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let question_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let touch_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let always_make_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let no_builtin_rules_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let no_builtin_variables_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let check_symlink_flag : Ref[Bool] = { val: false, }
+
+///|
+pub let not_parallel : Ref[Bool] = { val: false, }
+
+///|
+pub let second_expansion : Ref[Bool] = { val: false, }
+
+///|
+pub let rebuilding_makefiles : Ref[Bool] = { val: false, }
+
+///|
+pub let one_shell : Ref[Bool] = { val: false, }
+
+///|
+pub let export_all_variables : Ref[Bool] = { val: false, }
+
+///|
+pub let command_count : Ref[UInt64] = { val: 1UL, }
+
+///|
+pub let cmd_prefix : Ref[Int32] = { val: '\t'.to_int(), }
+
+///|
+pub let default_shell : Ref[String] = { val: "/bin/sh", }
+
+///|
+/// C: should_print_dir() in main.c
+pub fn should_print_dir() -> Bool {
+  if print_directory_flag.val >= 0 {
+    return print_directory_flag.val != 0
+  }
+  makelevel.val > 0U && !run_silent.val
+}
+
+///|
+/// C: log_working_directory() in output.c
+pub async fn log_working_directory(entering : Bool) -> Bool {
+  let sb = StringBuilder()
+  if print_data_base_flag.val {
+    sb.write_string("# ")
+  }
+  let prog = program.val
+  let lvl = makelevel.val
+  let verb = if entering { "Entering" } else { "Leaving" }
+  match starting_directory.val {
+    None =>
+      if lvl == 0U {
+        sb.write_string("\{prog}: \{verb} an unknown directory\n")
+      } else {
+        sb.write_string("\{prog}[\{lvl}]: \{verb} an unknown directory\n")
+      }
+    Some(dir) =>
+      if lvl == 0U {
+        sb.write_string("\{prog}: \{verb} directory '\{dir}'\n")
+      } else {
+        sb.write_string("\{prog}[\{lvl}]: \{verb} directory '\{dir}'\n")
+      }
+  }
+  os_write_stdout(sb.to_string())
+  true
+}
+
+///|
+/// C: output_start() in output.c
+pub async fn output_start() -> Unit {
+  if output_sync.val == OUTPUT_SYNC_NONE ||
+    output_sync.val == OUTPUT_SYNC_RECURSE {
+    if !stdio_traced.val && should_print_dir() {
+      stdio_traced.val = log_working_directory(true)
+    }
+  }
+}
+
+///|
+/// C: outputs() in output.c
+pub async fn outputs(is_err : Bool, msg : String) -> Unit {
+  if msg.length() == 0 {
+    return
+  }
+  output_start()
+  if is_err {
+    os_write_stderr(msg)
+  } else {
+    os_write_stdout(msg)
+  }
+}
+
+///|
+/// C: output_close(NULL) in output.c
+pub async fn output_close_stdio() -> Unit {
+  if stdio_traced.val {
+    let _ = log_working_directory(false)
+    stdio_traced.val = false
+  }
+}
+
+///|
+/// C: message() in output.c
+pub async fn message(prefix : Bool, msg : String) -> Unit {
+  let sb = StringBuilder()
+  if prefix {
+    if makelevel.val == 0U {
+      sb.write_string("\{program.val}: ")
+    } else {
+      sb.write_string("\{program.val}[\{makelevel.val}]: ")
+    }
+  }
+  sb.write_string(msg)
+  sb.write_char('\n')
+  outputs(false, sb.to_string())
+}
+
+///|
+/// C: error() in output.c
+pub async fn error(flocp : Floc?, msg : String) -> Unit {
+  let sb = StringBuilder()
+  match flocp {
+    Some(f) =>
+      match f.filenm {
+        Some(nm) => {
+          let ln = f.lineno + f.offset
+          sb.write_string("\{nm}:\{ln}: ")
+        }
+        None =>
+          if makelevel.val == 0U {
+            sb.write_string("\{program.val}: ")
+          } else {
+            sb.write_string("\{program.val}[\{makelevel.val}]: ")
+          }
+      }
+    None =>
+      if makelevel.val == 0U {
+        sb.write_string("\{program.val}: ")
+      } else {
+        sb.write_string("\{program.val}[\{makelevel.val}]: ")
+      }
+  }
+  sb.write_string(msg)
+  sb.write_char('\n')
+  outputs(true, sb.to_string())
+}
+
+///|
+/// C: die() in main.c (raises MakeExit so tests can catch it; run_main exits).
+pub async fn die(status : Int32) -> Unit {
+  output_close_stdio()
+  raise MakeExit(status)
+}
+
+///|
+/// C: fatal() in output.c
+pub async fn fatal(flocp : Floc?, msg : String) -> Unit {
+  let sb = StringBuilder()
+  match flocp {
+    Some(f) =>
+      match f.filenm {
+        Some(nm) => {
+          let ln = f.lineno + f.offset
+          sb.write_string("\{nm}:\{ln}: *** ")
+        }
+        None =>
+          if makelevel.val == 0U {
+            sb.write_string("\{program.val}: *** ")
+          } else {
+            sb.write_string("\{program.val}[\{makelevel.val}]: *** ")
+          }
+      }
+    None =>
+      if makelevel.val == 0U {
+        sb.write_string("\{program.val}: *** ")
+      } else {
+        sb.write_string("\{program.val}[\{makelevel.val}]: *** ")
+      }
+  }
+  sb.write_string(msg)
+  sb.write_string(".  Stop.\n")
+  outputs(true, sb.to_string())
+  die(MAKE_FAILURE)
+}
+
+///|
+/// C: perror_with_name() in output.c
+pub async fn perror_with_name(
+  str : String,
+  name : String,
+  err_msg : String,
+) -> Unit {
+  error(None, "\{str}\{name}: \{err_msg}")
+}
+
+///|
+/// C: pfatal_with_name() in output.c
+pub async fn pfatal_with_name(name : String, err_msg : String) -> Unit {
+  fatal(None, "\{name}: \{err_msg}")
+}
+
+///|
+/// Reset output/global state (called by reset_globals).
+pub fn reset_output_globals() -> Unit {
+  program.val = "make"
+  makelevel.val = 0U
+  starting_directory.val = Some(os_get_cwd())
+  reading_file.val = None
+  expanding_var.val = reading_file
+  stdio_traced.val = false
+  print_data_base_flag.val = false
+  print_directory_flag.val = -1
+  output_sync.val = OUTPUT_SYNC_NONE
+  posix_pedantic.val = false
+  env_overrides.val = false
+  just_print_flag.val = false
+  run_silent.val = false
+  ignore_errors_flag.val = false
+  keep_going_flag.val = false
+  question_flag.val = false
+  touch_flag.val = false
+  always_make_flag.val = false
+  no_builtin_rules_flag.val = false
+  no_builtin_variables_flag.val = false
+  check_symlink_flag.val = false
+  not_parallel.val = false
+  second_expansion.val = false
+  rebuilding_makefiles.val = false
+  one_shell.val = false
+  export_all_variables.val = false
+  command_count.val = 1UL
+  cmd_prefix.val = '\t'.to_int()
+  default_shell.val = "/bin/sh"
+}

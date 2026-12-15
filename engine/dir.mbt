@@ -1,0 +1,586 @@
+// Directory cache and GNU glob/fnmatch support (port of dir.c & GNU glob).
+
+///|
+priv struct DirFile {
+  mut impossible : Bool
+}
+
+///|
+priv struct DirectoryContents {
+  counter : UInt64
+  mut readable : Bool
+  dirfiles : Map[String, DirFile]
+}
+
+///|
+priv struct Directory {
+  name : String
+  mut counter : UInt64
+  mut contents : DirectoryContents?
+}
+
+///|
+let directories_cache : Map[String, Directory] = Map([])
+
+///|
+/// C: hash_init_directories() / reset for tests
+pub fn reset_dir_globals() -> Unit {
+  directories_cache.clear()
+}
+
+///|
+/// Populate a DirectoryContents from the filesystem using os_read_dir.
+fn load_directory_contents(dir_name : String) -> DirectoryContents? {
+  if !os_is_dir(dir_name) {
+    return None
+  }
+  let dc : DirectoryContents = {
+    counter: command_count.val,
+    readable: false,
+    dirfiles: Map([]),
+  }
+  match os_read_dir(dir_name) {
+    None => Some(dc) // stat'd as dir, but unreadable
+    Some(entries) => {
+      dc.readable = true
+      // Ensure "." and ".." are present in the cache just like POSIX readdir.
+      dc.dirfiles["."] = { impossible: false, }
+      dc.dirfiles[".."] = { impossible: false, }
+      for e in entries {
+        dc.dirfiles[e] = { impossible: false, }
+      }
+      Some(dc)
+    }
+  }
+}
+
+///|
+/// C: find_directory() in dir.c
+fn find_directory(name : String) -> Directory {
+  match directories_cache.get(name) {
+    Some(dir) => {
+      let ctr = match dir.contents {
+        Some(dc) => dc.counter
+        None => dir.counter
+      }
+      if ctr == command_count.val {
+        return dir
+      }
+      dir.contents = load_directory_contents(name)
+      dir.counter = command_count.val
+      dir
+    }
+    None => {
+      let dir : Directory = {
+        name,
+        counter: command_count.val,
+        contents: load_directory_contents(name),
+      }
+      directories_cache[name] = dir
+      dir
+    }
+  }
+}
+
+///|
+/// C: dir_contents_file_exists_p() in dir.c
+fn dir_contents_file_exists_p(dir : Directory, filename : String) -> Bool {
+  match dir.contents {
+    None => false
+    Some(dc) => {
+      if !dc.readable {
+        return false
+      }
+      if filename.length() == 0 {
+        return true
+      }
+      match dc.dirfiles.get(filename) {
+        Some(df) => !df.impossible
+        None => false
+      }
+    }
+  }
+}
+
+///|
+/// C: dir_file_exists_p() in dir.c
+pub fn dir_file_exists_p(dirname : String, filename : String) -> Bool {
+  dir_contents_file_exists_p(find_directory(dirname), filename)
+}
+
+///|
+/// Split path into (dirname, filename) matching dir.c logic.
+fn split_dir_file(name : String) -> (String, String) {
+  let slash = str_rindex_char(name, '/'.to_int())
+  if slash < 0 {
+    (".", name)
+  } else if slash == 0 {
+    ("/", str_slice(name, 1, name.length()))
+  } else {
+    (str_slice(name, 0, slash), str_slice(name, slash + 1, name.length()))
+  }
+}
+
+///|
+/// C: file_exists_p() in dir.c
+pub fn file_exists_p(name : String) -> Bool {
+  let (dirname, filename) = split_dir_file(name)
+  dir_file_exists_p(dirname, filename)
+}
+
+///|
+/// C: file_impossible() in dir.c
+pub fn file_impossible(filename : String) -> Unit {
+  let (dirname, base) = split_dir_file(filename)
+  let dir = find_directory(dirname)
+  let dc = match dir.contents {
+    Some(c) => c
+    None => {
+      let c : DirectoryContents = {
+        counter: command_count.val,
+        readable: false,
+        dirfiles: Map([]),
+      }
+      dir.contents = Some(c)
+      c
+    }
+  }
+  match dc.dirfiles.get(base) {
+    Some(df) => df.impossible = true
+    None => dc.dirfiles[base] = { impossible: true, }
+  }
+}
+
+///|
+/// C: file_impossible_p() in dir.c
+pub fn file_impossible_p(filename : String) -> Bool {
+  let (dirname, base) = split_dir_file(filename)
+  let dir = find_directory(dirname)
+  match dir.contents {
+    None => false
+    Some(dc) =>
+      match dc.dirfiles.get(base) {
+        Some(df) => df.impossible
+        None => false
+      }
+  }
+}
+
+///|
+/// C: dir_name() in dir.c
+pub fn dir_name(dir : String) -> String {
+  find_directory(dir).name
+}
+
+///|
+/// Get cached entries of a directory (excluding impossible files), or None if not readable.
+fn dir_get_entries(dirname : String) -> Array[String]? {
+  let dir = find_directory(dirname)
+  match dir.contents {
+    None => None
+    Some(dc) => {
+      if !dc.readable {
+        return None
+      }
+      let out : Array[String] = []
+      for k, df in dc.dirfiles {
+        if !df.impossible {
+          out.push(k)
+        }
+      }
+      Some(out)
+    }
+  }
+}
+
+///|
+/// Return true if string contains any unescaped glob metacharacters ('*', '?', '[').
+fn has_glob_meta(pattern : String) -> Bool {
+  let len = pattern.length()
+  let mut i = 0
+  while i < len {
+    let c = pattern[i].to_int()
+    if c == '\\'.to_int() {
+      i += 2
+      continue
+    }
+    if c == '*'.to_int() || c == '?'.to_int() || c == '['.to_int() {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+///|
+/// Remove backslash escapes from a literal glob pattern component.
+fn unescape_glob_literal(s : String) -> String {
+  let len = s.length()
+  let sb = StringBuilder(capacity=len)
+  let mut i = 0
+  while i < len {
+    if s[i] == '\\' && i + 1 < len {
+      i += 1
+      sb.write_char(s[i].to_int().unsafe_to_char())
+    } else {
+      sb.write_char(s[i].to_int().unsafe_to_char())
+    }
+    i += 1
+  }
+  sb.to_string()
+}
+
+///|
+/// GNU fnmatch (single path component) with FNM_PERIOD semantics.
+/// Supports *, ?, [...], [!...] / [^...], ranges a-z, and backslash escaping.
+pub fn fnmatch_component(pattern : String, name : String) -> Bool {
+  let plen = pattern.length()
+  let nlen = name.length()
+  // FNM_PERIOD: leading '.' in name must be matched explicitly by '.' in pattern.
+  if nlen > 0 && name[0] == '.' {
+    if plen == 0 || pattern[0] != '.' {
+      return false
+    }
+  }
+  fnmatch_rec(pattern, 0, plen, name, 0, nlen)
+}
+
+///|
+fn fnmatch_rec(
+  pat : String,
+  pi0 : Int32,
+  plen : Int32,
+  name : String,
+  ni0 : Int32,
+  nlen : Int32,
+) -> Bool {
+  let mut pi = pi0
+  let mut ni = ni0
+  while pi < plen {
+    let pc = pat[pi].to_int()
+    if pc == '*'.to_int() {
+      // Collapse consecutive '*'.
+      while pi < plen && pat[pi] == '*' {
+        pi += 1
+      }
+      if pi == plen {
+        return true
+      }
+      for k = ni; k <= nlen; k = k + 1 {
+        if fnmatch_rec(pat, pi, plen, name, k, nlen) {
+          return true
+        }
+      }
+      return false
+    } else if pc == '?'.to_int() {
+      if ni >= nlen {
+        return false
+      }
+      pi += 1
+      ni += 1
+    } else if pc == '['.to_int() {
+      if ni >= nlen {
+        return false
+      }
+      let nc = name[ni].to_int()
+      match match_bracket(pat, pi + 1, plen, nc) {
+        Some((matched, next_pi)) => {
+          if !matched {
+            return false
+          }
+          pi = next_pi
+          ni += 1
+        }
+        None => {
+          // Unclosed '[': treat '[' as a literal character.
+          if nc != '['.to_int() {
+            return false
+          }
+          pi += 1
+          ni += 1
+        }
+      }
+    } else if pc == '\\'.to_int() {
+      pi += 1
+      if pi >= plen {
+        // Trailing backslash matches literal '\\'.
+        if ni >= nlen || name[ni].to_int() != '\\'.to_int() {
+          return false
+        }
+        ni += 1
+      } else {
+        if ni >= nlen || name[ni] != pat[pi] {
+          return false
+        }
+        pi += 1
+        ni += 1
+      }
+    } else {
+      if ni >= nlen || name[ni].to_int() != pc {
+        return false
+      }
+      pi += 1
+      ni += 1
+    }
+  }
+  ni == nlen
+}
+
+///|
+/// Match a bracket expression [...] starting just after '['.
+/// Returns Some((matched, index_after_closing_bracket)) or None if no closing ']'.
+fn match_bracket(
+  pat : String,
+  start : Int32,
+  plen : Int32,
+  ch : Int32,
+) -> (Bool, Int32)? {
+  let mut i = start
+  if i >= plen {
+    return None
+  }
+  let mut negate = false
+  if pat[i] == '!' || pat[i] == '^' {
+    negate = true
+    i += 1
+  }
+  let mut matched = false
+  let mut first = true
+  while i < plen {
+    if pat[i] == ']' && !first {
+      let ok = if negate { !matched } else { matched }
+      return Some((ok, i + 1))
+    }
+    first = false
+    // Read first char (with backslash escape).
+    let mut c1 = pat[i].to_int()
+    if c1 == '\\'.to_int() && i + 1 < plen {
+      i += 1
+      c1 = pat[i].to_int()
+    }
+    i += 1
+    // Check for range c1-c2 (only if '-' is followed by something other than ']').
+    if i + 1 < plen && pat[i] == '-' && pat[i + 1] != ']' {
+      i += 1 // skip '-'
+      let mut c2 = pat[i].to_int()
+      if c2 == '\\'.to_int() && i + 1 < plen {
+        i += 1
+        c2 = pat[i].to_int()
+      }
+      i += 1
+      if ch >= c1 && ch <= c2 {
+        matched = true
+      }
+    } else if ch == c1 {
+      matched = true
+    }
+  }
+  None
+}
+
+///|
+/// Check if a path exists on disk (including dangling symlinks, matching lstat).
+fn glob_path_exists(path : String) -> Bool {
+  if os_file_kind(path, follow_symlink=false) is Some(_) {
+    return true
+  }
+  os_path_exists(path)
+}
+
+///|
+/// Expand leading ~ or ~/ using HOME environment variable (tilde_expand in read.c).
+pub fn tilde_expand(name : String) -> String? {
+  if name.length() == 0 || name[0] != '~' {
+    return None
+  }
+  if name.length() == 1 || name[1] == '/' {
+    match os_get_env_var("HOME") {
+      Some(home) =>
+        if home.length() > 0 {
+          if name.length() == 1 {
+            return Some(home)
+          } else {
+            return Some(home + str_slice(name, 1, name.length()))
+          }
+        }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// Glob a single path pattern using the directory cache and GNU glob semantics.
+/// Returns sorted matching paths. If no matches, returns empty array.
+pub fn glob_pattern(pattern : String) -> Array[String] {
+  if pattern.length() == 0 {
+    return []
+  }
+  let expanded = match tilde_expand(pattern) {
+    Some(p) => p
+    None => pattern
+  }
+  // Check trailing slash requirement (matches directories only and preserves trailing '/').
+  let mut trailing_slash = false
+  let mut pat_body = expanded
+  if pat_body.length() > 1 && pat_body[pat_body.length() - 1] == '/' {
+    trailing_slash = true
+    let mut end = pat_body.length()
+    while end > 1 && pat_body[end - 1] == '/' {
+      end -= 1
+    }
+    pat_body = str_slice(pat_body, 0, end)
+  }
+  // Root "/" special case.
+  if pat_body == "/" {
+    if os_is_dir("/") {
+      return ["/"]
+    }
+    return []
+  }
+  // Fast path: no glob metacharacters anywhere.
+  if !has_glob_meta(pat_body) {
+    let literal = unescape_glob_literal(pat_body)
+    if trailing_slash {
+      if os_is_dir(literal) {
+        return [literal + "/"]
+      }
+      return []
+    } else {
+      if glob_path_exists(literal) {
+        return [literal]
+      }
+      return []
+    }
+  }
+  // Split into path segments, preserving leading '/' if absolute.
+  let is_abs = pat_body[0] == '/'
+  let segments : Array[String] = []
+  let plen = pat_body.length()
+  let mut idx = if is_abs { 1 } else { 0 }
+  while idx < plen {
+    while idx < plen && pat_body[idx] == '/' {
+      idx += 1
+    }
+    if idx >= plen {
+      break
+    }
+    let start = idx
+    while idx < plen && pat_body[idx] != '/' {
+      if pat_body[idx] == '\\' && idx + 1 < plen {
+        idx += 2
+      } else {
+        idx += 1
+      }
+    }
+    segments.push(str_slice(pat_body, start, idx))
+  }
+  if segments.length() == 0 {
+    if is_abs && os_is_dir("/") {
+      return ["/"]
+    }
+    return []
+  }
+  // Expand segment by segment.
+  let mut current : Array[String] = [if is_abs { "/" } else { "" }]
+  let nseg = segments.length()
+  for si = 0; si < nseg; si = si + 1 {
+    let seg = segments[si]
+    let is_last = si == nseg - 1
+    let need_dir = !is_last || trailing_slash
+    let seg_is_glob = has_glob_meta(seg)
+    let next : Array[String] = []
+    for base in current {
+      let dir_to_read = if base.length() == 0 { "." } else { base }
+      if !seg_is_glob {
+        let lit = unescape_glob_literal(seg)
+        let candidate = join_glob_path(base, lit)
+        if need_dir {
+          if os_is_dir(candidate) {
+            next.push(candidate)
+          }
+        } else if lit == "." || lit == ".." {
+          if os_is_dir(candidate) {
+            next.push(candidate)
+          }
+        } else if glob_path_exists(candidate) {
+          next.push(candidate)
+        }
+      } else {
+        match dir_get_entries(dir_to_read) {
+          None => ()
+          Some(entries) =>
+            for entry in entries {
+              if fnmatch_component(seg, entry) {
+                let candidate = join_glob_path(base, entry)
+                if need_dir {
+                  if os_is_dir(candidate) {
+                    next.push(candidate)
+                  }
+                } else {
+                  next.push(candidate)
+                }
+              }
+            }
+        }
+      }
+    }
+    current = next
+    if current.length() == 0 {
+      return []
+    }
+  }
+  // Apply trailing slash if requested.
+  if trailing_slash {
+    for i = 0; i < current.length(); i = i + 1 {
+      current[i] = current[i] + "/"
+    }
+  }
+  // Sort results in ASCII/lexicographical order (matching GNU glob).
+  current.sort_by(alpha_compare)
+  current
+}
+
+///|
+fn join_glob_path(base : String, entry : String) -> String {
+  if base.length() == 0 {
+    entry
+  } else if base == "/" {
+    "/" + entry
+  } else {
+    base + "/" + entry
+  }
+}
+
+///|
+/// C: string_glob() in function.c (used by $(wildcard ...)).
+/// Splits `line` into whitespace-separated patterns (respecting backslash-escaped spaces),
+/// globs each with PARSEFS_NOSTRIP|PARSEFS_EXISTS, and joins matches with single spaces.
+pub fn string_glob(line : String) -> String {
+  let len = line.length()
+  let mut pos = 0
+  let results : Array[String] = []
+  while pos < len {
+    pos = next_token_idx(line, pos)
+    if pos >= len {
+      break
+    }
+    let (tok, next_pos) = find_map_unquote_token(line, pos, MAP_BLANK)
+    pos = next_pos
+    if tok.length() == 0 {
+      continue
+    }
+    let matches = glob_pattern(tok)
+    for m in matches {
+      results.push(m)
+    }
+  }
+  let sb = StringBuilder()
+  for i = 0; i < results.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char(' ')
+    }
+    sb.write_string(results[i])
+  }
+  sb.to_string()
+}

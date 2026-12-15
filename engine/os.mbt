@@ -1,0 +1,362 @@
+// OS abstraction layer (port of posixos.c / os.h).
+// All filesystem, process, stdio, env, exit, and logical cwd access goes here.
+
+///|
+/// Logical current working directory (used for -C and CURDIR since there is no chdir).
+let logical_cwd : Ref[String] = { val: "", }
+
+///|
+/// Optional stdout/stderr capture buffers for unit tests.
+let stdout_capture : Ref[StringBuilder?] = { val: None, }
+
+///|
+let stderr_capture : Ref[StringBuilder?] = { val: None, }
+
+///|
+/// Initialize logical cwd from the host process current directory.
+pub fn os_init_cwd() -> Unit {
+  if logical_cwd.val.length() == 0 {
+    match @env.current_dir() {
+      Some(dir) => logical_cwd.val = normalize_cwd_path(dir)
+      None => logical_cwd.val = "/"
+    }
+  }
+}
+
+///|
+fn normalize_cwd_path(path : String) -> String {
+  if path.length() > 1 && path[path.length() - 1] == '/' {
+    let mut end = path.length()
+    while end > 1 && path[end - 1] == '/' {
+      end -= 1
+    }
+    path[0:end].to_owned()
+  } else {
+    path
+  }
+}
+
+///|
+/// Get the current logical working directory.
+pub fn os_get_cwd() -> String {
+  if logical_cwd.val.length() == 0 {
+    os_init_cwd()
+  }
+  logical_cwd.val
+}
+
+///|
+/// Set the logical working directory (for -C).
+pub fn os_set_cwd(dir : String) -> Unit {
+  let resolved = os_resolve_path(dir)
+  logical_cwd.val = normalize_cwd_path(resolved)
+}
+
+///|
+/// Resolve a path against the logical cwd. Absolute paths are returned unchanged.
+pub fn os_resolve_path(path : String) -> String {
+  if path.length() == 0 {
+    return os_get_cwd()
+  }
+  if path[0] == '/' {
+    return path
+  }
+  let cwd = os_get_cwd()
+  if path == "." {
+    return cwd
+  }
+  if cwd == "/" {
+    "/" + path
+  } else {
+    cwd + "/" + path
+  }
+}
+
+///|
+/// Start capturing stdout/stderr for unit testing.
+pub fn start_output_capture() -> Unit {
+  stdout_capture.val = Some(StringBuilder())
+  stderr_capture.val = Some(StringBuilder())
+}
+
+///|
+/// Stop capturing stdout/stderr and return (stdout, stderr).
+pub fn stop_output_capture() -> (String, String) {
+  let out = match stdout_capture.val {
+    Some(sb) => sb.to_string()
+    None => ""
+  }
+  let err = match stderr_capture.val {
+    Some(sb) => sb.to_string()
+    None => ""
+  }
+  stdout_capture.val = None
+  stderr_capture.val = None
+  (out, err)
+}
+
+///|
+/// Write a string to stdout (or capture buffer during tests).
+pub async fn os_write_stdout(s : String) -> Unit {
+  match stdout_capture.val {
+    Some(sb) => sb.write_string(s)
+    None => @stdio.stdout.text.write_string(s)
+  }
+}
+
+///|
+/// Write a string to stderr (or capture buffer during tests).
+pub async fn os_write_stderr(s : String) -> Unit {
+  match stderr_capture.val {
+    Some(sb) => sb.write_string(s)
+    None => @stdio.stderr.text.write_string(s)
+  }
+}
+
+///|
+/// Extract a POSIX-style strerror message from an OS/IO error.
+pub fn os_error_message(err : Error) -> String {
+  match err {
+    @os_error.OsError(_, raw_code=_, context~) => {
+      let full = err.to_string()
+      let prefix = context + ": "
+      if full.has_prefix(prefix) {
+        full[prefix.length():].to_owned()
+      } else {
+        full
+      }
+    }
+    @xfs.IOError(msg) => msg
+    _ => err.to_string()
+  }
+}
+
+///|
+/// Return true if err represents ENOENT / NotFound.
+pub fn os_is_not_found(err : Error) -> Bool {
+  match err {
+    @os_error.OsError(NotFound, ..) => true
+    _ => false
+  }
+}
+
+///|
+/// Check if a path exists (resolved against logical cwd).
+pub fn os_path_exists(path : String) -> Bool {
+  @xfs.path_exists(os_resolve_path(path))
+}
+
+///|
+/// Check if a path is an existing directory (resolved against logical cwd).
+pub fn os_is_dir(path : String) -> Bool {
+  @xfs.is_dir(os_resolve_path(path)) catch {
+    _ => false
+  }
+}
+
+///|
+/// Check if a path is an existing regular file (resolved against logical cwd).
+pub fn os_is_file(path : String) -> Bool {
+  @xfs.is_file(os_resolve_path(path)) catch {
+    _ => false
+  }
+}
+
+///|
+/// Get file kind (following symlinks by default).
+pub fn os_file_kind(
+  path : String,
+  follow_symlink~ : Bool = true,
+) -> @xfs.FileKind? {
+  Some(@xfs.kind(os_resolve_path(path), follow_symlink~)) catch {
+    _ => None
+  }
+}
+
+///|
+/// Get file mtime as (seconds, nanoseconds), or None if stat fails.
+pub fn os_stat_mtime(
+  path : String,
+  follow_symlink~ : Bool = true,
+) -> (Int64, Int32)? {
+  try {
+    let ts = @xfs.mtime(os_resolve_path(path), follow_symlink~)
+    Some((ts.sec(), ts.nsec()))
+  } catch {
+    _ => None
+  }
+}
+
+///|
+/// Get file identity (dev/ino) for directory deduplication.
+pub fn os_stat_identity(path : String) -> @xfs.FileIdentity? {
+  @xfs.identity(os_resolve_path(path)) catch {
+    _ => None
+  }
+}
+
+///|
+/// Read directory entries (resolved against logical cwd).
+/// Returns None if directory cannot be opened.
+pub fn os_read_dir(path : String) -> Array[String]? {
+  try {
+    let entries = @xfs.read_dir(os_resolve_path(path))
+    let res : Array[String] = Array(capacity=entries.length())
+    for e in entries {
+      res.push(e)
+    }
+    Some(res)
+  } catch {
+    _ => None
+  }
+}
+
+///|
+/// Read entire file as UTF-8 string (async, uses @afs for accurate OsError).
+pub async fn os_read_file_text(path : String) -> String {
+  @afs.read_text(os_resolve_path(path))
+}
+
+///|
+/// Read entire file as bytes (async, uses @afs for accurate OsError).
+pub async fn os_read_file_bytes(path : String) -> Bytes {
+  @afs.read_binary(os_resolve_path(path))
+}
+
+///|
+/// Write UTF-8 text to a file (truncate or append; async, uses @afs for accurate OsError).
+pub async fn os_write_file_text(
+  path : String,
+  content : String,
+  append~ : Bool = false,
+) -> Unit {
+  let resolved = os_resolve_path(path)
+  if append {
+    @afs.write_text(resolved, content, append=true, create_mode=OpenOrCreate)
+  } else {
+    @afs.write_text(resolved, content, create_mode=CreateOrTruncate)
+  }
+}
+
+///|
+/// Open/create or touch a file without writing data (for $(file >foo) with no 2nd arg).
+pub async fn os_open_write_empty(path : String, append~ : Bool = false) -> Unit {
+  let resolved = os_resolve_path(path)
+  let create_mode : @afs.CreateMode = if append {
+    OpenOrCreate
+  } else {
+    CreateOrTruncate
+  }
+  let f = @afs.open(resolved, mode=WriteOnly, append~, create_mode~)
+  f.close()
+}
+
+///|
+/// Resolve canonical realpath (following symlinks). Returns None if path doesn't exist or fails.
+pub async fn os_realpath(path : String) -> String? {
+  let resolved = os_resolve_path(path)
+  try {
+    let rp = @afs.realpath(resolved)
+    // Verify the resolved path exists (matching GNU Make's stat check).
+    if @afs.exists(rp) {
+      Some(rp)
+    } else {
+      None
+    }
+  } catch {
+    _ => None
+  }
+}
+
+///|
+/// Create a directory (resolved against logical cwd).
+pub fn os_create_dir(path : String) -> Unit raise {
+  @xfs.create_dir(os_resolve_path(path))
+}
+
+///|
+/// Remove a file (resolved against logical cwd).
+pub fn os_remove_file(path : String) -> Unit raise {
+  @xfs.remove_file(os_resolve_path(path))
+}
+
+///|
+/// Remove a directory recursively (async).
+pub async fn os_remove_recursive(path : String) -> Unit {
+  @afs.remove(os_resolve_path(path), recursive=true, allow_missing=true)
+}
+
+///|
+/// Get all environment variables from the host process.
+pub fn os_get_env_vars() -> Map[String, String] {
+  @env.get_env_vars()
+}
+
+///|
+/// Get a single environment variable from the host process.
+pub fn os_get_env_var(name : String) -> String? {
+  @env.get_env_var(name)
+}
+
+///|
+/// Get command-line arguments.
+pub fn os_args() -> Array[String] {
+  @env.args()
+}
+
+///|
+/// Exit the process with the given exit code.
+pub fn[T] os_exit(code : Int32) -> T {
+  @env.exit(code)
+}
+
+///|
+/// Run a child process, collecting stdout and returning (exit_code, stdout_bytes).
+/// Stderr is inherited (or collected into stderr_capture if test capture is active).
+pub async fn os_run_process_collect(
+  prog : String,
+  args : Array[String],
+  env : Map[String, String],
+  cwd? : String,
+) -> (Int32, Bytes) {
+  let workdir = match cwd {
+    Some(d) => os_resolve_path(d)
+    None => os_get_cwd()
+  }
+  let capture_err = stderr_capture.val is Some(_)
+  let stderr_mode : @process.ProcessOutput = if capture_err {
+    Collect
+  } else {
+    Inherit
+  }
+  let res = @process.run(
+    prog,
+    args[:],
+    extra_env=env,
+    inherit_env=false,
+    stdin=Inherit,
+    stdout=Collect,
+    stderr=stderr_mode,
+    cwd=workdir,
+    accepted_exit_code=fn(_) { true },
+  )
+  if capture_err {
+    match stderr_capture.val {
+      Some(sb) => {
+        let err_txt = res.stderr_text() catch { _ => "" }
+        sb.write_string(err_txt)
+      }
+      None => ()
+    }
+  }
+  (res.exit_code, res.stdout_binary())
+}
+
+///|
+/// Reset OS module state (for unit tests).
+pub fn reset_os_globals() -> Unit {
+  logical_cwd.val = ""
+  os_init_cwd()
+  stdout_capture.val = None
+  stderr_capture.val = None
+}

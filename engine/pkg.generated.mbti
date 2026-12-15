@@ -1,12 +1,348 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "dii/make/engine"
 
+import {
+  "moonbitlang/core/ref",
+  "moonbitlang/x/fs",
+}
+
 // Values
+pub const MAKE_FAILURE : Int32 = 2
+
+pub const MAKE_SUCCESS : Int32 = 0
+
+pub const MAKE_TROUBLE : Int32 = 1
+
+pub const MAP_BLANK : Int32 = 0x0002
+
+pub const MAP_COLON : Int32 = 0x0040
+
+pub const MAP_COMMA : Int32 = 0x0400
+
+pub const MAP_COMMENT : Int32 = 0x0008
+
+pub const MAP_DIRSEP : Int32 = 0x8000
+
+pub const MAP_DOT : Int32 = 0x0200
+
+pub const MAP_EQUALS : Int32 = 0x0020
+
+pub const MAP_NEWLINE : Int32 = 0x0004
+
+pub const MAP_NUL : Int32 = 0x0001
+
+pub const MAP_PATHSEP : Int32 = 0x0040
+
+pub const MAP_PIPE : Int32 = 0x0100
+
+pub const MAP_SEMI : Int32 = 0x0010
+
+pub const MAP_SPACE : Int32 = 0x0006
+
+pub const MAP_USERFUNC : Int32 = 0x2000
+
+pub const MAP_VARIABLE : Int32 = 0x4000
+
+pub const MAP_VARSEP : Int32 = 0x0080
+
+pub const OUTPUT_SYNC_LINE : Int32 = 1
+
+pub const OUTPUT_SYNC_NONE : Int32 = 0
+
+pub const OUTPUT_SYNC_RECURSE : Int32 = 3
+
+pub const OUTPUT_SYNC_TARGET : Int32 = 2
+
+pub fn alpha_compare(String, String) -> Int32
+
+pub let always_make_flag : @ref.Ref[Bool]
+
+pub fn char_at_or_nul(String, Int32) -> Int32
+
+pub let check_symlink_flag : @ref.Ref[Bool]
+
+pub let cmd_prefix : @ref.Ref[Int32]
+
+pub fn collapse_continuations(String) -> String
+
+pub let command_count : @ref.Ref[UInt64]
+
+pub async fn decode_warn_actions(String, Floc?) -> Unit
+
+pub let default_shell : @ref.Ref[String]
+
+pub async fn die(Int32) -> Unit
+
+pub fn dir_file_exists_p(String, String) -> Bool
+
+pub fn dir_name(String) -> String
+
+pub async fn emit_warning(WarningType, Floc?, String) -> Unit
+
+pub fn encode_warn_flag() -> String
+
+pub fn end_of_token(String) -> String
+
+pub fn end_of_token_char(Int32) -> Bool
+
+pub fn end_of_token_idx(String, Int32) -> Int32
+
+pub let env_overrides : @ref.Ref[Bool]
+
+pub async fn error(Floc?, String) -> Unit
+
+pub let expanding_var : @ref.Ref[@ref.Ref[Floc?]]
+
+pub let export_all_variables : @ref.Ref[Bool]
+
+pub async fn fatal(Floc?, String) -> Unit
+
+pub fn file_exists_p(String) -> Bool
+
+pub fn file_impossible(String) -> Unit
+
+pub fn file_impossible_p(String) -> Bool
+
+pub fn find_char_unquote(String, Int32) -> (String, Int32)
+
+pub fn find_map_unquote_token(String, Int32, Int32) -> (String, Int32)
+
+pub fn find_next_token(String, Int32) -> (Int32, Int32)?
+
+pub fn find_percent(String) -> (String, Int32)
+
+pub fn fnmatch_component(String, String) -> Bool
+
+pub fn glob_pattern(String) -> Array[String]
+
+pub let ignore_errors_flag : @ref.Ref[Bool]
+
+pub fn initialize_stopchar_map() -> Unit
+
+pub fn is_alnum(Int32) -> Bool
+
+pub fn is_alpha(Int32) -> Bool
+
+pub fn is_blank(Int32) -> Bool
+
+pub fn is_digit(Int32) -> Bool
+
+pub fn is_dirsep(Int32) -> Bool
+
+pub fn is_space(Int32) -> Bool
+
+pub let just_print_flag : @ref.Ref[Bool]
+
+pub let keep_going_flag : @ref.Ref[Bool]
+
+pub fn lindex(String, Int32, Int32, Int32) -> Int32
+
+pub async fn log_working_directory(Bool) -> Bool
+
+pub fn make_rand() -> UInt32
+
+pub fn make_seed(UInt32) -> Unit
+
+pub fn make_toui(String) -> (UInt32, String?)
+
+pub let makelevel : @ref.Ref[UInt32]
+
+pub async fn message(Bool, String) -> Unit
+
+pub fn next_token(String) -> String
+
+pub fn next_token_idx(String, Int32) -> Int32
+
+pub let no_builtin_rules_flag : @ref.Ref[Bool]
+
+pub let no_builtin_variables_flag : @ref.Ref[Bool]
+
+pub let not_parallel : @ref.Ref[Bool]
+
+pub let one_shell : @ref.Ref[Bool]
+
+pub fn os_args() -> Array[String]
+
+pub fn os_create_dir(String) -> Unit raise
+
+pub fn os_error_message(Error) -> String
+
+pub fn[T] os_exit(Int32) -> T
+
+pub fn os_file_kind(String, follow_symlink? : Bool) -> @fs.FileKind?
+
+pub fn os_get_cwd() -> String
+
+pub fn os_get_env_var(String) -> String?
+
+pub fn os_get_env_vars() -> Map[String, String]
+
+pub fn os_init_cwd() -> Unit
+
+pub fn os_is_dir(String) -> Bool
+
+pub fn os_is_file(String) -> Bool
+
+pub fn os_is_not_found(Error) -> Bool
+
+pub async fn os_open_write_empty(String, append? : Bool) -> Unit
+
+pub fn os_path_exists(String) -> Bool
+
+pub fn os_read_dir(String) -> Array[String]?
+
+pub async fn os_read_file_bytes(String) -> Bytes
+
+pub async fn os_read_file_text(String) -> String
+
+pub async fn os_realpath(String) -> String?
+
+pub fn os_remove_file(String) -> Unit raise
+
+pub async fn os_remove_recursive(String) -> Unit
+
+pub fn os_resolve_path(String) -> String
+
+pub async fn os_run_process_collect(String, Array[String], Map[String, String], cwd? : String) -> (Int32, Bytes)
+
+pub fn os_set_cwd(String) -> Unit
+
+pub fn os_stat_identity(String) -> @fs.FileIdentity?
+
+pub fn os_stat_mtime(String, follow_symlink? : Bool) -> (Int64, Int32)?
+
+pub async fn os_write_file_text(String, String, append? : Bool) -> Unit
+
+pub async fn os_write_stderr(String) -> Unit
+
+pub async fn os_write_stdout(String) -> Unit
+
+pub async fn output_close_stdio() -> Unit
+
+pub async fn output_start() -> Unit
+
+pub let output_sync : @ref.Ref[Int32]
+
+pub async fn outputs(Bool, String) -> Unit
+
+pub async fn perror_with_name(String, String, String) -> Unit
+
+pub async fn pfatal_with_name(String, String) -> Unit
+
+pub let posix_pedantic : @ref.Ref[Bool]
+
+pub let print_data_base_flag : @ref.Ref[Bool]
+
+pub let print_directory_flag : @ref.Ref[Int32]
+
+pub let program : @ref.Ref[String]
+
+pub let question_flag : @ref.Ref[Bool]
+
+pub let reading_file : @ref.Ref[Floc?]
+
+pub let rebuilding_makefiles : @ref.Ref[Bool]
+
+pub fn reset_dir_globals() -> Unit
+
+pub fn reset_misc_globals() -> Unit
+
+pub fn reset_os_globals() -> Unit
+
+pub fn reset_output_globals() -> Unit
+
 pub async fn run_main() -> Unit
 
+pub let run_silent : @ref.Ref[Bool]
+
+pub let second_expansion : @ref.Ref[Bool]
+
+pub fn should_print_dir() -> Bool
+
+pub fn skip_reference(String, Int32) -> Int32
+
+pub fn start_output_capture() -> Unit
+
+pub let starting_directory : @ref.Ref[String?]
+
+pub let stdio_traced : @ref.Ref[Bool]
+
+pub fn stop_output_capture() -> (String, String)
+
+pub fn stop_set(Int32, Int32) -> Bool
+
+pub fn str_find_from(String, String, Int32) -> Int32
+
+pub fn str_index_char(String, Int32, Int32) -> Int32
+
+pub fn str_rindex_char(String, Int32) -> Int32
+
+pub fn str_slice(String, Int32, Int32) -> String
+
+pub fn strcasecmp_ascii(String, String) -> Int32
+
+pub fn string_glob(String) -> String
+
+pub fn strip_whitespace_bounds(String) -> (Int32, Int32)
+
+pub fn tilde_expand(String) -> String?
+
+pub fn to_lower_ascii(Int32) -> Int32
+
+pub let touch_flag : @ref.Ref[Bool]
+
+pub fn warn_check(WarningType) -> Bool
+
+pub fn warn_error(WarningType) -> Bool
+
+pub fn warn_get(WarningType) -> WarningAction
+
+pub fn warn_get_vardata() -> WarningData
+
+pub fn warn_ignored(WarningType) -> Bool
+
+pub fn warn_init() -> Unit
+
+pub fn warn_set(WarningType, WarningAction) -> Unit
+
+pub fn warn_set_vardata(WarningData) -> Unit
+
+pub fn warn_warned(WarningType) -> Bool
+
 // Errors
+pub suberror MakeExit {
+  MakeExit(Int32)
+}
 
 // Types and methods
+pub(all) struct Floc {
+  filenm : String?
+  lineno : UInt64
+  offset : UInt64
+}
+pub fn Floc::copy(Self) -> Self
+pub fn Floc::new(String?, UInt64, offset? : UInt64) -> Self
+
+#derive(Eq)
+pub(all) enum WarningAction {
+  WUnset
+  WIgnore
+  WWarn
+  WError
+}
+
+pub struct WarningData {
+  mut global : WarningAction
+  actions : FixedArray[WarningAction]
+}
+
+#derive(Eq)
+pub(all) enum WarningType {
+  WtCircularDep
+  WtInvalidRef
+  WtInvalidVar
+  WtUndefinedVar
+}
 
 // Type aliases
 
