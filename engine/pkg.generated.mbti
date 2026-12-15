@@ -510,6 +510,8 @@ pub fn origin_rank(VariableOrigin) -> Int32
 
 pub fn os_args() -> Array[String]
 
+pub async fn os_can_execute(String) -> Bool
+
 pub async fn os_chdir_logical(String) -> Unit
 
 pub fn os_create_dir(String) -> Unit raise

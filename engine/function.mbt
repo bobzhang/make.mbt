@@ -710,6 +710,7 @@ pub async fn func_shell_base(cmd : String, trim_newlines : Bool) -> String {
     }
   }
   // Note: @process.run returns negative -sig if killed by signal on Unix, or exit code >= 0.
+  command_count.val += 1UL
   if exit_code < 0 {
     shell_completed(0, -exit_code)
   } else {

@@ -675,6 +675,7 @@ pub async fn expand_deps(f : File) -> Unit {
   f.snapped = true
 
   let mut initialized = false
+  let mut changed_dep = false
   let mut prev : Dep? = None
   let mut cur = f.deps
   while cur is Some(d) {
@@ -683,6 +684,7 @@ pub async fn expand_deps(f : File) -> Unit {
       cur = d.next
       continue
     }
+    changed_dep = true
 
     let mut dname = d.name.unwrap()
     if d.staticpattern {
@@ -741,6 +743,9 @@ pub async fn expand_deps(f : File) -> Unit {
         cur = next_dep
       }
     }
+  }
+  if changed_dep {
+    shuffle_deps_recursive(f.deps)
   }
 }
 

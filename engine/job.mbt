@@ -634,25 +634,96 @@ fn delete_on_error_enabled() -> Bool {
 }
 
 ///|
+/// Resolve `prog` against `env["PATH"]` (mirroring GNU Make's find_in_given_path).
+/// Returns Ok(resolved_path) or Err(strerror_msg).
+async fn resolve_program_in_path(
+  prog : String,
+  env : Map[String, String],
+) -> Result[String, String] {
+  if str_index_char(prog, 0, '/'.to_int()) >= 0 {
+    match os_file_kind(prog) {
+      Some(@xfs.Directory) => return Err("Permission denied")
+      _ => return Ok(prog)
+    }
+  }
+  let path_val = match env.get("PATH") {
+    Some(p) => p
+    None => "/usr/bin:/bin"
+  }
+  if path_val.length() == 0 {
+    return Err("No such file or directory")
+  }
+  let plen = path_val.length()
+  let mut pos = 0
+  let mut saw_eacces = false
+  while true {
+    let colon = str_index_char(path_val, pos, ':'.to_int())
+    let dir = if colon < 0 {
+      str_slice(path_val, pos, plen)
+    } else {
+      str_slice(path_val, pos, colon)
+    }
+    let cand = if dir.length() == 0 || dir == "." {
+      "./" + prog
+    } else if dir[dir.length() - 1] == '/' {
+      dir + prog
+    } else {
+      dir + "/" + prog
+    }
+    match os_file_kind(cand) {
+      None => ()
+      Some(@xfs.Directory) => saw_eacces = true
+      Some(_) =>
+        if os_can_execute(cand) {
+          return Ok(os_resolve_path(cand))
+        } else {
+          saw_eacces = true
+        }
+    }
+    if colon < 0 {
+      break
+    }
+    pos = colon + 1
+  }
+  if saw_eacces {
+    Err("Permission denied")
+  } else {
+    Err("No such file or directory")
+  }
+}
+
+///|
 /// Execute a single argv synchronously via os_run_process_inherit.
 /// Returns (exit_code, exit_sig).
 async fn run_argv_sync(
   argv : Array[String],
   env : Map[String, String],
 ) -> (Int32, Int32) {
-  let prog = argv[0]
+  let orig_prog = argv[0]
+  let exec_prog = match resolve_program_in_path(orig_prog, env) {
+    Ok(p) => p
+    Err(emsg) => {
+      error(None, "\{orig_prog}: \{emsg}")
+      return (127, 0)
+    }
+  }
   let args : Array[String] = Array(capacity=argv.length() - 1)
   for i = 1; i < argv.length(); i = i + 1 {
     args.push(argv[i])
   }
-  let code = os_run_process_inherit(prog, args, env) catch {
+  let code = os_run_process_inherit(exec_prog, args, env) catch {
     err => {
       let emsg = os_error_message(err)
       // POSIX execvp fallback: on ENOEXEC ("Exec format error"), run via /bin/sh.
       if emsg == "Exec format error" {
-        let sh_code = os_run_process_inherit(default_shell.val, argv, env) catch {
+        let sh_argv : Array[String] = Array(capacity=argv.length())
+        sh_argv.push(exec_prog)
+        for a in args {
+          sh_argv.push(a)
+        }
+        let sh_code = os_run_process_inherit(default_shell.val, sh_argv, env) catch {
           err2 => {
-            error(None, "\{prog}: \{os_error_message(err2)}")
+            error(None, "\{orig_prog}: \{os_error_message(err2)}")
             return (127, 0)
           }
         }
@@ -663,7 +734,7 @@ async fn run_argv_sync(
           return (sh_code, 0)
         }
       }
-      error(None, "\{prog}: \{emsg}")
+      error(None, "\{orig_prog}: \{emsg}")
       return (127, 0)
     }
   }
@@ -805,7 +876,7 @@ pub async fn new_job(file : File) -> Unit {
       lines_flags[line_idx] | file.command_flags,
     )
 
-    let line_to_print : String = match rest_idx {
+    let mut line_to_print : String = match rest_idx {
       None => {
         child.command_ptr = None
         cleaned
@@ -815,6 +886,18 @@ pub async fn new_job(file : File) -> Unit {
           str_slice(cleaned, end_idx + 1, cleaned.length()),
         )
         str_slice(cleaned, 0, end_idx)
+      }
+    }
+
+    // In .ONESHELL mode with a Bourne-compatible shell, construct_command_argv
+    // strips interior [@+-] in place, so the echoed command reflects the stripped body.
+    if one_shell.val {
+      match argv_opt {
+        Some(a) =>
+          if a.length() > 0 && is_bourne_compatible_shell(a[0]) {
+            line_to_print = a[a.length() - 1]
+          }
+        None => ()
       }
     }
 
@@ -873,7 +956,15 @@ pub async fn new_job(file : File) -> Unit {
     }
 
     set_command_state(file, CsRunning)
+    db_print(DB_JOBS, "Putting child 0x1 (\{file.name}) PID 1 on the chain.\n")
+    db_print(DB_JOBS, "Live child 0x1 (\{file.name}) PID 1 \n")
     let (exit_code, exit_sig) = run_argv_sync(argv_arr, env)
+    if exit_sig == 0 && exit_code == 0 {
+      db_print(DB_JOBS, "Reaping winning child 0x1 PID 1 \n")
+    } else {
+      db_print(DB_JOBS, "Reaping losing child 0x1 PID 1 \n")
+    }
+    db_print(DB_JOBS, "Removing child 0x1 PID 1 from chain.\n")
 
     let child_failed : Int32 = if exit_sig == 0 && exit_code == 0 {
       MAKE_SUCCESS

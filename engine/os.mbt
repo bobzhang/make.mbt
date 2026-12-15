@@ -136,6 +136,17 @@ pub fn os_error_message(err : Error) -> String {
 pub fn os_is_not_found(err : Error) -> Bool {
   match err {
     @os_error.OsError(NotFound, ..) => true
+    @xfs.IOError(msg) =>
+      str_find_from(msg, "No such file or directory", 0) >= 0 ||
+      str_find_from(msg, "(os error 2)", 0) >= 0
+    _ => false
+  }
+}
+
+///|
+/// Check if a path is executable (resolved against logical cwd).
+pub async fn os_can_execute(path : String) -> Bool {
+  @afs.can_execute(os_resolve_path(path)) catch {
     _ => false
   }
 }

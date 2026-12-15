@@ -410,7 +410,10 @@ pub async fn define_variable_in_set(
       }
       if origin_rank(effective_origin) >= origin_rank(v.origin) {
         v.value = value
-        v.fileinfo = flocp
+        v.fileinfo = match flocp {
+          Some(fl) => Some(fl.copy())
+          None => None
+        }
         v.origin = effective_origin
         v.recursive = recursive
       }
@@ -418,7 +421,10 @@ pub async fn define_variable_in_set(
     }
     None => {
       let v = Variable::new(name, value)
-      v.fileinfo = flocp
+      v.fileinfo = match flocp {
+        Some(fl) => Some(fl.copy())
+        None => None
+      }
       v.origin = effective_origin
       v.recursive = recursive
       v.export_mode = VDefault
@@ -1240,7 +1246,10 @@ pub async fn assign_variable_definition(
         fatal(flocp, "empty variable name")
       }
       let v = Variable::new(expanded_name, parsed.value)
-      v.fileinfo = flocp
+      v.fileinfo = match flocp {
+        Some(fl) => Some(fl.copy())
+        None => None
+      }
       v.flavor = parsed.flavor
       v.conditional = parsed.conditional
       Some(v)

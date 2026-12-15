@@ -714,7 +714,10 @@ async fn record_target_var(
     let (name, pct) = find_percent(raw_name)
     let v : Variable = if pct >= 0 {
       let pv = create_pattern_var(name, pct)
-      pv.variable.fileinfo = flocp
+      pv.variable.fileinfo = match flocp {
+        Some(fl) => Some(fl.copy())
+        None => None
+      }
       match assign_variable_definition(defn, flocp) {
         None => {
           fatal(flocp, "malformed target-specific variable definition")
