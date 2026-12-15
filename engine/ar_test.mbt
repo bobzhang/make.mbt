@@ -118,6 +118,22 @@ async test "ar: standard SysV, GNU // long names, BSD #1/ long names, glob, and 
   let new_date = @engine.ar_member_date("\{gnu_path}(a1.o)")
   assert_true(new_date > 1700000100L)
 
+  // 4. UTF-8 archive member name (P1-12) and $(wildcard lib.a(*.o)) (P0-4)
+  let utf8_name = "café.o"
+  let utf8_bytes = @engine.os_string_to_bytes(utf8_name + "/\n")
+  let utf8_namemap : Array[Byte] = []
+  for k = 0; k < utf8_bytes.length(); k = k + 1 {
+    utf8_namemap.push(utf8_bytes[k])
+  }
+  let utf8_ar = build_test_archive([
+    ("//", 0L, utf8_namemap),
+    ("/0", 1700000600L, [b'o', b'k']),
+  ])
+  let utf8_path = "\{tmpdir}/libutf8.a"
+  @afs.write_binary(utf8_path, utf8_ar[:], create_mode=CreateOrTruncate)
+  assert_eq(@engine.ar_member_date("\{utf8_path}(\{utf8_name})"), 1700000600L)
+  assert_eq(@engine.string_glob("\{utf8_path}(*.o)"), "\{utf8_path}(café.o)")
+
   // 4. ar_name_equal truncation semantics.
   assert_true(@engine.ar_name_equal("dir/foo.o", "foo.o", false))
   assert_true(

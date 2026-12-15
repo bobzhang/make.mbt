@@ -485,6 +485,32 @@ pub async fn parse_file_seq(
 }
 
 ///|
+/// C: string_glob() in function.c (used by $(wildcard ...)).
+/// Delegates to parse_file_seq_ns with GNU's exact flags so Make variable HOME
+/// tilde expansion and archive member globbing match GNU Make.
+pub async fn string_glob(line : String) -> String {
+  let (chain, _) = parse_file_seq_ns(
+    line,
+    0,
+    MAP_NUL,
+    None,
+    PARSEFS_NOSTRIP | PARSEFS_NOCACHE | PARSEFS_EXISTS,
+  )
+  let sb = StringBuilder()
+  let mut first = true
+  let mut cur = chain
+  while cur is Some(ns) {
+    if !first {
+      sb.write_char(' ')
+    }
+    first = false
+    sb.write_string(ns.name)
+    cur = ns.next
+  }
+  sb.to_string()
+}
+
+///|
 /// C: multi_glob() helper: expand wildcards and tildes across a Dep chain.
 pub async fn multi_glob(chain : Dep?, exists_only~ : Bool = false) -> Dep? {
   let mut head : Dep? = None

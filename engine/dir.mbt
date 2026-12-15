@@ -224,9 +224,9 @@ fn unescape_glob_literal(s : String) -> String {
   while i < len {
     if s[i] == '\\' && i + 1 < len {
       i += 1
-      sb.write_char(s[i].to_int().unsafe_to_char())
+      sb.write_substring(s, i, 1)
     } else {
-      sb.write_char(s[i].to_int().unsafe_to_char())
+      sb.write_substring(s, i, 1)
     }
     i += 1
   }
@@ -239,9 +239,11 @@ fn unescape_glob_literal(s : String) -> String {
 pub fn fnmatch_component(pattern : String, name : String) -> Bool {
   let plen = pattern.length()
   let nlen = name.length()
-  // FNM_PERIOD: leading '.' in name must be matched explicitly by '.' in pattern.
+  // FNM_PERIOD: leading '.' in name must be matched explicitly by '.' (or '\.') in pattern.
   if nlen > 0 && name[0] == '.' {
-    if plen == 0 || pattern[0] != '.' {
+    let explicit_dot = (plen >= 1 && pattern[0] == '.') ||
+      (plen >= 2 && pattern[0] == '\\' && pattern[1] == '.')
+    if !explicit_dot {
       return false
     }
   }
@@ -391,41 +393,16 @@ fn glob_path_exists(path : String) -> Bool {
 }
 
 ///|
-/// Expand leading ~ or ~/ using HOME environment variable (tilde_expand in read.c).
-pub fn tilde_expand(name : String) -> String? {
-  if name.length() == 0 || name[0] != '~' {
-    return None
-  }
-  if name.length() == 1 || name[1] == '/' {
-    match os_get_env_var("HOME") {
-      Some(home) =>
-        if home.length() > 0 {
-          if name.length() == 1 {
-            return Some(home)
-          } else {
-            return Some(home + str_slice(name, 1, name.length()))
-          }
-        }
-      None => ()
-    }
-  }
-  None
-}
-
-///|
 /// Glob a single path pattern using the directory cache and GNU glob semantics.
+/// Tilde expansion is performed by callers (parse_file_seq / multi_glob) via tilde_expand_async.
 /// Returns sorted matching paths. If no matches, returns empty array.
 pub fn glob_pattern(pattern : String) -> Array[String] {
   if pattern.length() == 0 {
     return []
   }
-  let expanded = match tilde_expand(pattern) {
-    Some(p) => p
-    None => pattern
-  }
   // Check trailing slash requirement (matches directories only and preserves trailing '/').
   let mut trailing_slash = false
-  let mut pat_body = expanded
+  let mut pat_body = pattern
   if pat_body.length() > 1 && pat_body[pat_body.length() - 1] == '/' {
     trailing_slash = true
     let mut end = pat_body.length()
@@ -553,37 +530,4 @@ fn join_glob_path(base : String, entry : String) -> String {
   } else {
     base + "/" + entry
   }
-}
-
-///|
-/// C: string_glob() in function.c (used by $(wildcard ...)).
-/// Splits `line` into whitespace-separated patterns (respecting backslash-escaped spaces),
-/// globs each with PARSEFS_NOSTRIP|PARSEFS_EXISTS, and joins matches with single spaces.
-pub fn string_glob(line : String) -> String {
-  let len = line.length()
-  let mut pos = 0
-  let results : Array[String] = []
-  while pos < len {
-    pos = next_token_idx(line, pos)
-    if pos >= len {
-      break
-    }
-    let (tok, next_pos) = find_map_unquote_token(line, pos, MAP_BLANK)
-    pos = next_pos
-    if tok.length() == 0 {
-      continue
-    }
-    let matches = glob_pattern(tok)
-    for m in matches {
-      results.push(m)
-    }
-  }
-  let sb = StringBuilder()
-  for i = 0; i < results.length(); i = i + 1 {
-    if i > 0 {
-      sb.write_char(' ')
-    }
-    sb.write_string(results[i])
-  }
-  sb.to_string()
 }

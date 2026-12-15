@@ -332,6 +332,15 @@ pub fn os_is_not_found(err : Error) -> Bool {
 }
 
 ///|
+/// Return true if err represents ENOEXEC (Exec format error, errno 8 on POSIX).
+pub fn os_is_exec_format_error(err : Error) -> Bool {
+  match err {
+    @os_error.OsError(_, raw_code~, ..) => raw_code == 8
+    _ => os_error_message(err) == "Exec format error"
+  }
+}
+
+///|
 /// Check if a path is executable (resolved against logical cwd).
 pub async fn os_can_execute(path : String) -> Bool {
   if path.length() == 0 {

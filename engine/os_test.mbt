@@ -142,3 +142,58 @@ async test "os: relative TMPDIR temp stdin file returns absolute path (P0-3)" {
   @engine.os_remove_file(tmpfile)
   @engine.os_remove_recursive(base)
 }
+
+///|
+async test "wildcard: Makefile HOME tilde expansion and escaped leading dot (P0-4, P1-12)" {
+  @engine.reset_globals()
+  let base = "/tmp/mbt_make_test_p0_4_p1_12"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  @engine.os_create_dir(base + "/fakehome")
+  @engine.os_write_file_text(base + "/fakehome/hello.txt", "hi\n")
+  @engine.os_write_file_text(base + "/.hidden", "secret\n")
+  @engine.os_chdir_logical(base)
+  let _ = @engine.define_variable(
+    "HOME",
+    base + "/fakehome",
+    @engine.OFile,
+    false,
+  )
+  assert_eq(@engine.string_glob("~/hello.txt"), base + "/fakehome/hello.txt")
+  assert_true(@engine.fnmatch_component("\\.hid*", ".hidden"))
+  assert_false(@engine.fnmatch_component("*hid*", ".hidden"))
+  assert_eq(@engine.string_glob("\\.hid*"), ".hidden")
+  @engine.os_remove_recursive(base)
+}
+
+///|
+async test "shell: ! negation, POSIX builtins, SHELL with flags, and .ONESHELL fast-path echo (P0-5, P1-4)" {
+  @engine.reset_globals()
+  let _ = @engine.func_shell_base("! false", true)
+  assert_eq(@engine.allocated_expand_variable(".SHELLSTATUS"), "0")
+  let _ = @engine.func_shell_base("unset FOO", true)
+  assert_eq(@engine.allocated_expand_variable(".SHELLSTATUS"), "0")
+  let _ = @engine.define_variable("SHELL", "/bin/sh -e", @engine.OFile, false)
+  let out = @engine.func_shell_base("echo hi; false; echo never", true)
+  assert_eq(out, "hi")
+  // P1-4: .ONESHELL fast-path should NOT set stripped_line
+  let _ = @engine.define_variable("SHELL", "/bin/sh", @engine.OFile, false)
+  @engine.one_shell.val = true
+  let (argv_fast, _, stripped_fast) = @engine.construct_command_argv(
+    "sh s.sh",
+    true,
+    None,
+    0,
+  )
+  assert_eq(argv_fast, Some(["sh", "s.sh"]))
+  assert_eq(stripped_fast, None)
+  let (argv_slow, _, stripped_slow) = @engine.construct_command_argv(
+    "echo a\n@echo b",
+    true,
+    None,
+    0,
+  )
+  assert_true(argv_slow is Some(_))
+  assert_eq(stripped_slow, Some("echo a\necho b"))
+  @engine.one_shell.val = false
+}

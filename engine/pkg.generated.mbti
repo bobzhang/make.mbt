@@ -194,9 +194,9 @@ pub let command_count : @ref.Ref[UInt64]
 
 pub let commands_started : @ref.Ref[UInt32]
 
-pub async fn construct_command_argv(String, Bool, File?, Int32) -> (Array[String]?, Int32?)
+pub async fn construct_command_argv(String, Bool, File?, Int32) -> (Array[String]?, Int32?, String?)
 
-pub fn construct_command_argv_internal(String, Bool, String?, String?, String?, Int32) -> (Array[String]?, Int32?)
+pub fn construct_command_argv_internal(String, Bool, String?, String?, String?, Int32) -> (Array[String]?, Int32?, String?)
 
 pub async fn construct_include_path(Array[String]) -> Unit
 
@@ -564,6 +564,8 @@ pub fn os_init_cwd() -> Unit
 
 pub fn os_is_dir(String) -> Bool
 
+pub fn os_is_exec_format_error(Error) -> Bool
+
 pub fn os_is_file(String) -> Bool
 
 pub fn os_is_not_found(Error) -> Bool
@@ -754,6 +756,8 @@ pub async fn run_main() -> Unit
 
 pub async fn run_make_main(String, Array[String]) -> Unit
 
+pub async fn run_shell_argv_collect(Array[String], Map[String, String]) -> Result[(Int32, Bytes), Unit]
+
 pub let run_silent : @ref.Ref[Bool]
 
 pub let second_expansion : @ref.Ref[Bool]
@@ -814,7 +818,7 @@ pub fn str_slice(String, Int32, Int32) -> String
 
 pub fn strcasecmp_ascii(String, String) -> Int32
 
-pub fn string_glob(String) -> String
+pub async fn string_glob(String) -> String
 
 pub fn strip_whitespace_bounds(String) -> (Int32, Int32)
 
@@ -825,8 +829,6 @@ pub fn subst_expand(StringBuilder, String, String, String, Bool) -> Unit
 pub let suffix_file : @ref.Ref[File?]
 
 pub async fn target_environment(TargetVars?, Bool) -> Map[String, String]
-
-pub fn tilde_expand(String) -> String?
 
 pub async fn tilde_expand_async(String) -> String?
 

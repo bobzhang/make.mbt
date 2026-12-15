@@ -273,9 +273,11 @@ fn strip_oneshell_prefixes(line : String) -> String {
 
 ///|
 /// C: construct_command_argv_internal() in job.c (POSIX/Unix path).
-/// Returns (Some(argv), rest_idx) or (None, rest_idx) if the line is empty.
+/// Returns (Some(argv), rest_idx, stripped_line) or (None, rest_idx, None) if empty.
 /// When `has_restp` is true and a newline terminates the line, `rest_idx` is
 /// the index of that `\n` in `line` (relative to `line`, before any leading blank skip).
+/// `stripped_line` is Some(body) only when the .ONESHELL Bourne slow path actually
+/// stripped interior recipe prefix characters [@+-].
 pub fn construct_command_argv_internal(
   line : String,
   has_restp : Bool,
@@ -283,14 +285,14 @@ pub fn construct_command_argv_internal(
   shellflags_in : String?,
   ifs_in : String?,
   cmd_flags : Int32,
-) -> (Array[String]?, Int32?) {
+) -> (Array[String]?, Int32?, String?) {
   let len = line.length()
   let mut start = 0
   while start < len && is_blank(line[start].to_int()) {
     start += 1
   }
   if start >= len {
-    return (None, None)
+    return (None, None, None)
   }
 
   let shell = match shell_in {
@@ -426,9 +428,9 @@ pub fn construct_command_argv_internal(
         if args.length() == 1 && is_job_sh_cmd(args[0]) {
           use_slow = true
         } else if args.length() == 0 {
-          return (None, rest_idx)
+          return (None, rest_idx, None)
         } else {
-          return (Some(args), rest_idx)
+          return (Some(args), rest_idx, None)
         }
       }
     }
@@ -437,16 +439,17 @@ pub fn construct_command_argv_internal(
   // Slow path: invoke $(SHELL) $(.SHELLFLAGS) <line>
   let line_from_start = str_slice(line, start, len)
   if one_shell.val {
-    let body = if is_bourne_compatible_shell(shell) {
-      strip_oneshell_prefixes(line_from_start)
+    let (body, stripped_line) = if is_bourne_compatible_shell(shell) {
+      let b = strip_oneshell_prefixes(line_from_start)
+      (b, Some(b))
     } else {
-      line_from_start
+      (line_from_start, None)
     }
     let argv : Array[String] = [shell]
     match shellflags_in {
       None => argv.push("")
       Some(sf) => {
-        let (sf_argv, _) = construct_command_argv_internal(
+        let (sf_argv, _, _) = construct_command_argv_internal(
           sf,
           false,
           None,
@@ -464,7 +467,7 @@ pub fn construct_command_argv_internal(
       }
     }
     argv.push(body)
-    return (Some(argv), None)
+    return (Some(argv), None, stripped_line)
   }
 
   // Construct "$(SHELL) $(.SHELLFLAGS) <escaped_line>" and recursively parse.
@@ -512,9 +515,9 @@ pub fn construct_command_argv_internal(
     p += 1
   }
   if !wrote_any {
-    return (None, rest_idx)
+    return (None, rest_idx, None)
   }
-  let (res_argv, _) = construct_command_argv_internal(
+  let (res_argv, _, _) = construct_command_argv_internal(
     sb.to_string(),
     false,
     None,
@@ -522,7 +525,7 @@ pub fn construct_command_argv_internal(
     None,
     cmd_flags,
   )
-  (res_argv, rest_idx)
+  (res_argv, rest_idx, None)
 }
 
 ///|
@@ -532,7 +535,7 @@ pub async fn construct_command_argv(
   has_restp : Bool,
   file : File?,
   cmd_flags : Int32,
-) -> (Array[String]?, Int32?) {
+) -> (Array[String]?, Int32?, String?) {
   let tv = match file {
     Some(f) => Some(f.vars)
     None => None
@@ -832,6 +835,49 @@ async fn load_too_high() -> Bool {
 }
 
 ///|
+/// Execute an argv constructed by `construct_command_argv` and collect stdout,
+/// sharing PATH resolution and ENOEXEC `/bin/sh` fallback with recipe execution.
+/// Used by `$(shell ...)` / `!=` in function.mbt.
+pub async fn run_shell_argv_collect(
+  argv : Array[String],
+  env : Map[String, String],
+) -> Result[(Int32, Bytes), Unit] {
+  let orig_prog = argv[0]
+  let exec_prog = match resolve_program_in_path(orig_prog, env) {
+    Ok(p) => p
+    Err(emsg) => {
+      error(None, "\{orig_prog}: \{emsg}")
+      return Err(())
+    }
+  }
+  let args : Array[String] = Array(capacity=argv.length() - 1)
+  for i = 1; i < argv.length(); i = i + 1 {
+    args.push(argv[i])
+  }
+  let res = os_run_process_collect(exec_prog, args, env) catch {
+    err => {
+      if os_is_exec_format_error(err) {
+        let sh_argv : Array[String] = Array(capacity=argv.length())
+        sh_argv.push(exec_prog)
+        for a in args {
+          sh_argv.push(a)
+        }
+        let sh_res = os_run_process_collect(default_shell.val, sh_argv, env) catch {
+          err2 => {
+            error(None, "\{orig_prog}: \{os_error_message(err2)}")
+            return Err(())
+          }
+        }
+        return Ok(sh_res)
+      }
+      error(None, "\{orig_prog}: \{os_error_message(err)}")
+      return Err(())
+    }
+  }
+  Ok(res)
+}
+
+///|
 /// Spawn a single argv asynchronously (or synchronously if no task group is active).
 /// Returns child PID (> 0), or -1 on immediate spawn failure.
 async fn spawn_argv_async(
@@ -866,7 +912,7 @@ async fn spawn_argv_async(
       ) catch {
         err => {
           let emsg = os_error_message(err)
-          if emsg == "Exec format error" {
+          if os_is_exec_format_error(err) {
             let sh_argv : Array[String] = Array(capacity=argv.length())
             sh_argv.push(exec_prog)
             for a in args {
@@ -908,7 +954,7 @@ async fn spawn_argv_async(
       let code = os_run_process_inherit(exec_prog, args, env) catch {
         err => {
           let emsg = os_error_message(err)
-          if emsg == "Exec format error" {
+          if os_is_exec_format_error(err) {
             let sh_argv : Array[String] = Array(capacity=argv.length())
             sh_argv.push(exec_prog)
             for a in args {
@@ -1009,35 +1055,29 @@ async fn start_job_command(child : Child) -> Unit {
       cmds.recipe_prefix,
     )
 
-    let (argv_opt, rest_idx) = construct_command_argv(
+    let (argv_opt, rest_idx, stripped_line) = construct_command_argv(
       cleaned,
       true,
       Some(child.file),
       lines_flags[line_idx] | child.file.command_flags,
     )
 
-    let mut line_to_print : String = match rest_idx {
+    let line_to_print : String = match rest_idx {
       None => {
         child.command_ptr = None
-        cleaned
+        match stripped_line {
+          Some(s) => s
+          None => cleaned
+        }
       }
       Some(end_idx) => {
         child.command_ptr = Some(
           str_slice(cleaned, end_idx + 1, cleaned.length()),
         )
-        str_slice(cleaned, 0, end_idx)
-      }
-    }
-
-    // In .ONESHELL mode with a Bourne-compatible shell, construct_command_argv
-    // strips interior [@+-] in place, so the echoed command reflects the stripped body.
-    if one_shell.val {
-      match argv_opt {
-        Some(a) =>
-          if a.length() > 0 && is_bourne_compatible_shell(a[0]) {
-            line_to_print = a[a.length() - 1]
-          }
-        None => ()
+        match stripped_line {
+          Some(s) => s
+          None => str_slice(cleaned, 0, end_idx)
+        }
       }
     }
 

@@ -1401,4 +1401,5 @@ pub async fn reset_variable_globals() -> Unit {
   reset_makeflags_hook.val = None
   init_special_variables()
   define_automatic_variables()
+  let _ = define_variable(".SHELLFLAGS", "-c", ODefault, false)
 }

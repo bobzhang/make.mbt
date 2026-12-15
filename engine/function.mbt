@@ -514,149 +514,18 @@ pub async fn shell_completed(exit_code : Int32, exit_sig : Int32) -> Unit {
 }
 
 ///|
-/// POSIX shell metacharacters and builtins (from job.c construct_command_argv_internal).
-let sh_meta_chars : String = "#;\"*?[]&|<>(){}$`^~'"
-
-///|
-let sh_builtins : FixedArray[String] = [
-  "cd", "eval", "exec", "exit", "login", "logout", "set", "umask", "wait", "while",
-  "for", "case", "if", ":", ".", "break", "continue", "export", "read", "readonly",
-  "shift", "times", "trap", "switch", "test", "command",
-]
-
-///|
-fn is_sh_meta(ch : Int32) -> Bool {
-  if ch == '\\'.to_int() || ch == '\n'.to_int() {
-    return true
-  }
-  for i = 0; i < sh_meta_chars.length(); i = i + 1 {
-    if sh_meta_chars[i].to_int() == ch {
-      return true
-    }
-  }
-  false
-}
-
-///|
-fn is_sh_builtin(cmd : String) -> Bool {
-  for b in sh_builtins {
-    if b == cmd {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// Try GNU Make's fast path for direct exec without /bin/sh -c.
-/// Returns Some((prog, args)) for direct exec, or None if shell is required.
-/// Returns Some(("", [])) if the command line is empty/whitespace (no-op).
-fn try_direct_exec_argv(
-  cmd : String,
-  shell : String,
-  shellflags : String,
-  ifs : String,
-) -> (String, Array[String])? {
-  if shell != default_shell.val {
-    return None
-  }
-  for i = 0; i < ifs.length(); i = i + 1 {
-    let c = ifs[i]
-    if c != ' ' && c != '\t' && c != '\n' {
-      return None
-    }
-  }
-  if shellflags != "-c" && shellflags != "-ec" {
-    return None
-  }
-  // Check for metacharacters and split into whitespace tokens.
-  let len = cmd.length()
-  for i = 0; i < len; i = i + 1 {
-    if is_sh_meta(cmd[i].to_int()) {
-      return None
-    }
-  }
-  let words : Array[String] = []
-  let mut pos = 0
-  while find_next_token(cmd, pos) is Some((s, e)) {
-    words.push(str_slice(cmd, s, e))
-    pos = e
-  }
-  if words.length() == 0 {
-    return Some(("", []))
-  }
-  // If first word contains '=' (env assignment) or is a shell builtin, use slow path.
-  if str_index_char(words[0], 0, '='.to_int()) >= 0 || is_sh_builtin(words[0]) {
-    return None
-  }
-  let prog = words[0]
-  let args : Array[String] = []
-  for i = 1; i < words.length(); i = i + 1 {
-    args.push(words[i])
-  }
-  Some((prog, args))
-}
-
-///|
-/// Split .SHELLFLAGS into whitespace-separated tokens (defaulting to ["-c"]).
-fn split_shellflags(flags : String) -> Array[String] {
-  let out : Array[String] = []
-  let mut pos = 0
-  while find_next_token(flags, pos) is Some((s, e)) {
-    out.push(str_slice(flags, s, e))
-    pos = e
-  }
-  out
-}
-
-///|
 /// C: func_shell_base() in function.c
 pub async fn func_shell_base(cmd : String, trim_newlines : Bool) -> String {
-  // Determine SHELL, .SHELLFLAGS, IFS with undefined-var warnings suppressed (matching job.c).
-  let saved_undef = warn_get(WtUndefinedVar)
-  warn_set(WtUndefinedVar, WIgnore)
-  let (shell, shellflags, ifs) = {
-    defer warn_set(WtUndefinedVar, saved_undef)
-    let sh_raw = allocated_expand_variable("SHELL")
-    let sh = if sh_raw.length() == 0 { default_shell.val } else { sh_raw }
-    let flags_var = lookup_variable(".SHELLFLAGS")
-    let shflags = match flags_var {
-      None => "-c"
-      Some(fv) =>
-        if fv.origin != ODefault {
-          allocated_expand_string(fv.value)
-        } else if posix_pedantic.val && !ignore_errors_flag.val {
-          "-ec"
-        } else {
-          "-c"
-        }
-    }
-    let ifs = allocated_expand_variable("IFS")
-    (sh, shflags, ifs)
-  }
-  let direct = try_direct_exec_argv(cmd, shell, shellflags, ifs)
-  match direct {
-    Some(("", _)) => return "" // empty command: do nothing, don't set .SHELLSTATUS
-    _ => ()
+  let (argv_opt, _, _) = construct_command_argv(cmd, false, None, 0)
+  let argv = match argv_opt {
+    None => return "" // empty command: do nothing, don't set .SHELLSTATUS
+    Some(a) => a
   }
   output_start()
   let env = target_environment(None, false)
-  let (prog, argv, is_direct) = match direct {
-    Some((p, a)) => (p, a, true)
-    None => {
-      let a = split_shellflags(shellflags)
-      a.push(cmd)
-      (shell, a, false)
-    }
-  }
-  let (exit_code, stdout_bytes) = os_run_process_collect(prog, argv, env) catch {
-    err => {
-      let emsg = os_error_message(err)
-      if is_direct {
-        error(None, "\{prog}: \{emsg}")
-      } else {
-        error(None, "\{shell}: \{emsg}")
-      }
+  let (exit_code, stdout_bytes) = match run_shell_argv_collect(argv, env) {
+    Ok(r) => r
+    Err(_) => {
       shell_completed(127, 0)
       return ""
     }
