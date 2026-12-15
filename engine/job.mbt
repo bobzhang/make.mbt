@@ -1323,22 +1323,18 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
           }
           Some(ev)
         } else {
-          let ev = q.try_get() catch { _ => None }
-          match ev {
-            Some(e) => {
-              if isdb(DB_JOBS) {
-                let mut lc = children_head.val
-                while lc is Some(c) {
-                  db_print(
-                    DB_JOBS,
-                    "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
-                  )
-                  lc = c.next
-                }
-              }
-              Some(e)
+          if isdb(DB_JOBS) {
+            let mut lc = children_head.val
+            while lc is Some(c) {
+              db_print(
+                DB_JOBS,
+                "Live child 0x\{c.id} (\{c.file.name}) PID \{c.pid} \n",
+              )
+              lc = c.next
             }
-            None => None
+          }
+          q.try_get() catch {
+            _ => None
           }
         }
 
@@ -1445,6 +1441,10 @@ pub async fn reap_children(block_in : Bool, err : Bool) -> Unit {
           }
           start_job_command(c)
           if c.file.command_state == CsRunning {
+            if !c.jobslot && c.pid > 0 {
+              job_slots_used.val += 1U
+              c.jobslot = true
+            }
             continue
           }
         }
@@ -1584,6 +1584,9 @@ pub async fn new_job(file : File) -> Unit {
       reap_children(true, false)
     }
   }
+
+  // Restore output context in case reap_children() cleared it while waiting for a slot.
+  output_set(child.output)
 
   // Trace the build (--trace / --debug=why).
   if isdb(DB_WHY) {

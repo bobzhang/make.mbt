@@ -1934,17 +1934,7 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   reset_function_globals()
   // Initialize variable set without calling define_automatic_variables yet,
   // so host env vars (SHELL, MAKELEVEL, MAKEFILES) import cleanly first.
-  env_recursion.val = 0UL
-  variable_changenum.val = 0UL
-  last_variables_changenum.val = 0UL
-  pattern_vars.val = None
-  let gset = VariableSet::new()
-  global_variable_set.val = gset
-  let gsl : VariableSetList = { next: None, set: gset, next_is_parent: false, }
-  global_setlist.val = gsl
-  current_variable_set_list.val = gsl
-  default_goal_var.val = None
-  shell_var_value.val = None
+  reset_variable_globals(init_defaults=false)
   reset_makeflags_hook.val = Some(reset_makeflags)
   reset_file_globals()
   reset_commands_globals()
@@ -2722,6 +2712,9 @@ pub async fn run_main() -> Unit {
     MakeExit(code) => os_exit(code)
     err => {
       os_write_stderr("\{program.val}: *** \{err}.  Stop.\n")
+      main_die_cleanup(MAKE_FAILURE) catch {
+        _ => ()
+      }
       os_exit(MAKE_FAILURE)
     }
   }

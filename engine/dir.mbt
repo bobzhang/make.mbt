@@ -8,7 +8,7 @@ priv struct DirFile {
 ///|
 priv struct DirectoryContents {
   id : Int32
-  counter : UInt64
+  mut counter : UInt64
   mut readable : Bool
   dirfiles : Map[String, DirFile]
 }
@@ -24,31 +24,34 @@ priv struct Directory {
 let directories_cache : Map[String, Directory] = Map([])
 
 ///|
+/// Deduplication index of DirectoryContents by (mtime_sec, mtime_nsec) -> [(FileIdentity, DirectoryContents)].
+/// Bucketing by mtime gives O(1) lookup while comparing exact @xfs.FileIdentity (dev, ino) equality.
+let dir_contents_by_id : Map[
+  (Int64, Int32),
+  Array[(@xfs.FileIdentity, DirectoryContents)],
+] = Map([])
+
+///|
 let next_dir_contents_id : Ref[Int32] = { val: 1, }
 
 ///|
 /// C: hash_init_directories() / reset for tests
 pub fn reset_dir_globals() -> Unit {
   directories_cache.clear()
+  dir_contents_by_id.clear()
   next_dir_contents_id.val = 1
 }
 
 ///|
-/// Populate a DirectoryContents from the filesystem using os_read_dir.
-fn load_directory_contents(dir_name : String) -> DirectoryContents? {
-  if !os_is_dir(dir_name) {
-    return None
-  }
-  let id = next_dir_contents_id.val
-  next_dir_contents_id.val += 1
-  let dc : DirectoryContents = {
-    id,
-    counter: command_count.val,
-    readable: false,
-    dirfiles: Map([]),
-  }
+/// Refresh a DirectoryContents in-place from the filesystem.
+fn populate_directory_contents(
+  dc : DirectoryContents,
+  dir_name : String,
+) -> Unit {
+  dc.counter = command_count.val
+  dc.dirfiles.clear()
   match os_read_dir(dir_name) {
-    None => Some(dc) // stat'd as dir, but unreadable
+    None => dc.readable = false
     Some(entries) => {
       dc.readable = true
       // Ensure "." and ".." are present in the cache just like POSIX readdir.
@@ -57,6 +60,60 @@ fn load_directory_contents(dir_name : String) -> DirectoryContents? {
       for e in entries {
         dc.dirfiles[e] = { impossible: false, }
       }
+    }
+  }
+}
+
+///|
+/// Populate or look up a deduplicated DirectoryContents by (dev, ino) identity.
+fn load_directory_contents(dir_name : String) -> DirectoryContents? {
+  if !os_is_dir(dir_name) {
+    return None
+  }
+  match os_stat_identity(dir_name) {
+    Some(fid) => {
+      let mkey = match os_stat_mtime(dir_name) {
+        Some(m) => m
+        None => (0L, 0)
+      }
+      match dir_contents_by_id.get(mkey) {
+        Some(bucket) =>
+          for entry in bucket {
+            let (existing_fid, existing_dc) = entry
+            if existing_fid == fid {
+              if existing_dc.counter != command_count.val {
+                populate_directory_contents(existing_dc, dir_name)
+              }
+              return Some(existing_dc)
+            }
+          }
+        None => ()
+      }
+      let id = next_dir_contents_id.val
+      next_dir_contents_id.val += 1
+      let dc : DirectoryContents = {
+        id,
+        counter: command_count.val,
+        readable: false,
+        dirfiles: Map([]),
+      }
+      populate_directory_contents(dc, dir_name)
+      match dir_contents_by_id.get(mkey) {
+        Some(bucket) => bucket.push((fid, dc))
+        None => dir_contents_by_id[mkey] = [(fid, dc)]
+      }
+      Some(dc)
+    }
+    None => {
+      let id = next_dir_contents_id.val
+      next_dir_contents_id.val += 1
+      let dc : DirectoryContents = {
+        id,
+        counter: command_count.val,
+        readable: false,
+        dirfiles: Map([]),
+      }
+      populate_directory_contents(dc, dir_name)
       Some(dc)
     }
   }
@@ -225,27 +282,6 @@ pub fn dir_name(dir : String) -> String {
 }
 
 ///|
-/// Get cached entries of a directory (excluding impossible files), or None if not readable.
-fn dir_get_entries(dirname : String) -> Array[String]? {
-  let dir = find_directory(dirname)
-  match dir.contents {
-    None => None
-    Some(dc) => {
-      if !dc.readable {
-        return None
-      }
-      let out : Array[String] = []
-      for k, df in dc.dirfiles {
-        if !df.impossible {
-          out.push(k)
-        }
-      }
-      Some(out)
-    }
-  }
-}
-
-///|
 /// Return true if string contains any unescaped glob metacharacters ('*', '?', '[').
 fn has_glob_meta(pattern : String) -> Bool {
   let len = pattern.length()
@@ -283,9 +319,14 @@ fn unescape_glob_literal(s : String) -> String {
 }
 
 ///|
-/// GNU fnmatch (single path component) with FNM_PERIOD semantics.
-/// Supports *, ?, [...], [!...] / [^...], ranges a-z, and backslash escaping.
-pub fn fnmatch_component(pattern : String, name : String) -> Bool {
+/// GNU fnmatch (single path component, or full path when `pathname=true` for FNM_PATHNAME)
+/// with FNM_PERIOD semantics.
+/// Supports *, ?, [...], [!...] / [^...], POSIX classes [:alpha:] etc., ranges a-z, and backslash escaping.
+pub fn fnmatch_component(
+  pattern : String,
+  name : String,
+  pathname~ : Bool = false,
+) -> Bool {
   let plen = pattern.length()
   let nlen = name.length()
   // FNM_PERIOD: leading '.' in name must be matched explicitly by '.' (or '\.') in pattern.
@@ -296,7 +337,7 @@ pub fn fnmatch_component(pattern : String, name : String) -> Bool {
       return false
     }
   }
-  fnmatch_iter(pattern, plen, name, nlen)
+  fnmatch_iter(pattern, plen, name, nlen, pathname)
 }
 
 ///|
@@ -307,6 +348,7 @@ fn fnmatch_iter(
   plen : Int32,
   name : String,
   nlen : Int32,
+  pathname : Bool,
 ) -> Bool {
   let mut pi = 0
   let mut ni = 0
@@ -320,30 +362,41 @@ fn fnmatch_iter(
           pi += 1
         }
         if pi == plen {
+          if pathname {
+            for k = ni; k < nlen; k = k + 1 {
+              if name[k] == '/' {
+                return false
+              }
+            }
+          }
           return true
         }
         star_pi = pi
         star_ni = ni
         continue
       } else if pc == '?'.to_int() {
-        pi += 1
-        ni += 1
-        continue
+        if !pathname || name[ni] != '/' {
+          pi += 1
+          ni += 1
+          continue
+        }
       } else if pc == '['.to_int() {
         let nc = name[ni].to_int()
-        match match_bracket(pat, pi + 1, plen, nc) {
-          Some((matched, next_pi)) =>
-            if matched {
-              pi = next_pi
-              ni += 1
-              continue
-            }
-          None =>
-            if nc == '['.to_int() {
-              pi += 1
-              ni += 1
-              continue
-            }
+        if !pathname || nc != '/'.to_int() {
+          match match_bracket(pat, pi + 1, plen, nc) {
+            Some((matched, next_pi)) =>
+              if matched {
+                pi = next_pi
+                ni += 1
+                continue
+              }
+            None =>
+              if nc == '['.to_int() {
+                pi += 1
+                ni += 1
+                continue
+              }
+          }
         }
       } else if pc == '\\'.to_int() {
         if pi + 1 >= plen {
@@ -364,6 +417,10 @@ fn fnmatch_iter(
       }
     }
     if star_pi >= 0 {
+      // With FNM_PATHNAME, '*' cannot advance past '/'.
+      if pathname && name[star_ni] == '/' {
+        return false
+      }
       star_ni += 1
       ni = star_ni
       pi = star_pi
@@ -375,6 +432,44 @@ fn fnmatch_iter(
     pi += 1
   }
   pi == plen
+}
+
+///|
+/// Match a POSIX character class name (e.g. "alpha", "digit", "space").
+fn match_posix_class(cls : String, ch : Int32) -> Bool {
+  match cls {
+    "alnum" =>
+      (ch >= '0'.to_int() && ch <= '9'.to_int()) ||
+      (ch >= 'A'.to_int() && ch <= 'Z'.to_int()) ||
+      (ch >= 'a'.to_int() && ch <= 'z'.to_int())
+    "alpha" =>
+      (ch >= 'A'.to_int() && ch <= 'Z'.to_int()) ||
+      (ch >= 'a'.to_int() && ch <= 'z'.to_int())
+    "blank" => ch == ' '.to_int() || ch == '\t'.to_int()
+    "cntrl" => (ch >= 0 && ch <= 0x1F) || ch == 0x7F
+    "digit" => ch >= '0'.to_int() && ch <= '9'.to_int()
+    "graph" => ch >= 0x21 && ch <= 0x7E
+    "lower" => ch >= 'a'.to_int() && ch <= 'z'.to_int()
+    "print" => ch >= 0x20 && ch <= 0x7E
+    "punct" =>
+      (ch >= 0x21 && ch <= 0x2F) ||
+      (ch >= 0x3A && ch <= 0x40) ||
+      (ch >= 0x5B && ch <= 0x60) ||
+      (ch >= 0x7B && ch <= 0x7E)
+    "space" =>
+      ch == ' '.to_int() ||
+      ch == '\t'.to_int() ||
+      ch == '\n'.to_int() ||
+      ch == '\r'.to_int() ||
+      ch == 0x0B ||
+      ch == 0x0C
+    "upper" => ch >= 'A'.to_int() && ch <= 'Z'.to_int()
+    "xdigit" =>
+      (ch >= '0'.to_int() && ch <= '9'.to_int()) ||
+      (ch >= 'A'.to_int() && ch <= 'F'.to_int()) ||
+      (ch >= 'a'.to_int() && ch <= 'f'.to_int())
+    _ => false
+  }
 }
 
 ///|
@@ -403,6 +498,21 @@ fn match_bracket(
       return Some((ok, i + 1))
     }
     first = false
+    // Check for POSIX character class [:class:].
+    if pat[i] == '[' && i + 1 < plen && pat[i + 1] == ':' {
+      let mut j = i + 2
+      while j + 1 < plen && !(pat[j] == ':' && pat[j + 1] == ']') {
+        j += 1
+      }
+      if j + 1 < plen && pat[j] == ':' && pat[j + 1] == ']' {
+        let cls = str_slice(pat, i + 2, j)
+        if match_posix_class(cls, ch) {
+          matched = true
+        }
+        i = j + 2
+        continue
+      }
+    }
     // Read first char (with backslash escape).
     let mut c1 = pat[i].to_int()
     if c1 == '\\'.to_int() && i + 1 < plen {
@@ -533,11 +643,12 @@ pub fn glob_pattern(pattern : String) -> Array[String] {
           next.push(candidate)
         }
       } else {
-        match dir_get_entries(dir_to_read) {
-          None => ()
-          Some(entries) =>
-            for entry in entries {
-              if fnmatch_component(seg, entry) {
+        // Iterate dc.dirfiles directly without allocating a copy of all entries.
+        let dir = find_directory(dir_to_read)
+        match dir.contents {
+          Some(dc) if dc.readable =>
+            for entry, df in dc.dirfiles {
+              if !df.impossible && fnmatch_component(seg, entry) {
                 let candidate = join_glob_path(base, entry)
                 if need_dir {
                   if os_is_dir(candidate) {
@@ -548,6 +659,7 @@ pub fn glob_pattern(pattern : String) -> Array[String] {
                 }
               }
             }
+          _ => ()
         }
       }
     }

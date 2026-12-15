@@ -150,7 +150,7 @@ pub async fn ar_glob(
   }
   let matches : Array[String] = []
   let _ = ar_scan(arname, fn(mem, _, _, _, _, _) {
-    if fnmatch_component(member_pattern, mem) {
+    if fnmatch_component(member_pattern, mem, pathname=true) {
       matches.push("\{arname}(\{mem})")
     }
     0L

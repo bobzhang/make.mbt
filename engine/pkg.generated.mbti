@@ -373,7 +373,7 @@ pub fn find_next_token(String, Int32) -> (Int32, Int32)?
 
 pub fn find_percent(String) -> (String, Int32)
 
-pub fn fnmatch_component(String, String) -> Bool
+pub fn fnmatch_component(String, String, pathname? : Bool) -> Bool
 
 pub fn fold_newlines(String, Bool) -> String
 
@@ -584,6 +584,10 @@ pub fn[T] os_exit(Int32) -> T
 pub fn os_file_kind(String, follow_symlink? : Bool) -> @moonbitlang/x/fs.FileKind?
 
 pub async fn os_file_kind_result(String, follow_symlink? : Bool) -> Result[@moonbitlang/core/async/fs.FileKind?, String]
+
+pub async fn os_file_read_text(String) -> Result[String?, (String, String)]
+
+pub async fn os_file_write_text(String, String, append? : Bool) -> Result[Unit, (String, String)]
 
 pub fn os_format_epoch_local(Int64) -> String?
 
@@ -797,7 +801,7 @@ pub fn reset_rule_globals() -> Unit
 
 pub fn reset_shuffle_globals() -> Unit
 
-pub async fn reset_variable_globals() -> Unit
+pub async fn reset_variable_globals(init_defaults? : Bool) -> Unit
 
 pub fn reset_vpath_globals() -> Unit
 
@@ -813,7 +817,7 @@ pub let run_silent : @ref.Ref[Bool]
 
 pub let second_expansion : @ref.Ref[Bool]
 
-pub async fn selective_vpath_search(Vpath, String) -> (String, UInt64, Int32)?
+pub async fn selective_vpath_search(Vpath, String, need_mtime? : Bool) -> (String, UInt64, Int32)?
 
 pub fn set_command_state(File, CmdState) -> Unit
 
@@ -925,7 +929,7 @@ pub async fn update_goal_chain(GoalDep?) -> UpdateStatus
 
 pub fn update_status_rank(UpdateStatus) -> Int32
 
-pub async fn vpath_search(String) -> (String, UInt64, Int32, Int32)?
+pub async fn vpath_search(String, need_mtime? : Bool) -> (String, UInt64, Int32, Int32)?
 
 pub let vpaths : @ref.Ref[Vpath?]
 

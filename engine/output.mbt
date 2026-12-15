@@ -273,7 +273,7 @@ let in_setup_tmpfile : Ref[Bool] = { val: false, }
 
 ///|
 pub fn output_set(out : Output) -> Unit {
-  output_context.val = Some(out)
+  output_context.val = if out.syncout { Some(out) } else { None }
 }
 
 ///|

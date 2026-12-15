@@ -54,6 +54,20 @@ pub async fn recursively_expand_for_file(
 ) -> String {
   // If expanding for $(shell) environment and already expanding, return original env value.
   if v.expanding && env_recursion.val > 0UL {
+    if isdb(DB_VERBOSE) {
+      let (fnm, lno) = match v.fileinfo {
+        Some(fi) =>
+          match fi.filenm {
+            Some(nm) => (nm, fi.lineno)
+            None => ("", fi.lineno)
+          }
+        None => ("", 0UL)
+      }
+      db_print(
+        DB_VERBOSE,
+        "\{fnm}:\{lno}: not recursively expanding \{v.name} to export to shell function\n",
+      )
+    }
     match os_get_env_var(v.name) {
       Some(ev) => return ev
       None => return ""
@@ -248,7 +262,7 @@ async fn expand_subst_ref(
   match lookup_variable(var_name) {
     None => warn_undefined(var_name)
     Some(v) =>
-      if v.value.length() > 0 || v.append {
+      if v.value.length() > 0 {
         let value = if v.recursive { recursively_expand(v) } else { v.value }
         apply_subst_ref_value(out, value, subst_str, replace_str)
       }
@@ -261,6 +275,9 @@ async fn expand_subst_ref(
 /// Returns `Some(expanded)` on success, or `None` to fall back cleanly to async.
 pub fn try_recursively_expand_sync(v : Variable) -> String? {
   if v.expanding && env_recursion.val > 0UL {
+    if isdb(DB_VERBOSE) {
+      return None
+    }
     return match os_get_env_var(v.name) {
       Some(ev) => Some(ev)
       None => Some("")
@@ -421,7 +438,7 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
             }
           }
           None => {
-            p = simple_end
+            p = len
             str_slice(s, beg, simple_end)
           }
         }
@@ -442,7 +459,7 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
           match v_opt {
             None => if warn_check(WtUndefinedVar) { return false }
             Some(v) =>
-              if v.value.length() > 0 || v.append {
+              if v.value.length() > 0 {
                 let value = if v.recursive {
                   match try_recursively_expand_sync(v) {
                     Some(val) => val
@@ -459,12 +476,18 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
                 )
               }
           }
+          if p >= len {
+            return true
+          }
           p += 1
           continue
         }
       }
       if !try_expand_variable_output_sync(out, var_spec) {
         return false
+      }
+      if p >= len {
+        return true
       }
       p += 1
     } else {
@@ -545,7 +568,7 @@ async fn expand_string_into_async(out : StringBuilder, s : String) -> Unit {
             expand_argument(s, beg, scan)
           }
           None => {
-            p = simple_end
+            p = len
             str_slice(s, beg, simple_end)
           }
         }
@@ -559,11 +582,17 @@ async fn expand_string_into_async(out : StringBuilder, s : String) -> Unit {
         let subst_end = lindex(var_spec, colon + 1, spec_len, '='.to_int())
         if subst_end >= 0 {
           expand_subst_ref(out, var_spec, colon, subst_end)
+          if p >= len {
+            break
+          }
           p += 1
           continue
         }
       }
       expand_variable_output(out, var_spec)
+      if p >= len {
+        break
+      }
       p += 1
     } else {
       let single_name = str_slice(s, p, p + 1)

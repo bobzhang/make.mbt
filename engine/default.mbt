@@ -152,7 +152,6 @@ pub let default_variables : FixedArray[(String, String)] = [
   ("PREPROCESS.r", "$(FC) $(FFLAGS) $(RFLAGS) $(TARGET_ARCH) -F"),
   ("LINT.c", "$(LINT) $(LINTFLAGS) $(CPPFLAGS) $(TARGET_ARCH)"),
   ("OUTPUT_OPTION", "-o $@"),
-  (".LIBPATTERNS", "lib%.so lib%.a"),
   (GNUMAKEFLAGS_NAME, ""),
 ]
 
@@ -236,6 +235,11 @@ pub async fn define_default_variables() -> Unit {
     let (name, val) = pair
     let _ = define_variable(name, val, ODefault, true)
   }
+  let libpatterns = match @async.platform {
+    MacOS => "lib%.dylib lib%.a"
+    _ => "lib%.so lib%.a"
+  }
+  let _ = define_variable(".LIBPATTERNS", libpatterns, ODefault, true)
 }
 
 ///|
@@ -245,4 +249,5 @@ pub async fn undefine_default_variables() -> Unit {
     let (name, _) = pair
     undefine_variable_global(None, name, ODefault)
   }
+  undefine_variable_global(None, ".LIBPATTERNS", ODefault)
 }

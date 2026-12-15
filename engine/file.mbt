@@ -544,12 +544,17 @@ pub async fn remove_intermediates(sig : Int32) -> Unit {
       if !f.dontcare {
         if sig != 0 {
           error(None, "*** deleting intermediate file '\{f.name}'")
-        } else if !run_silent.val {
-          if !doneany {
-            outputs(false, "rm \{f.name}")
-            doneany = true
-          } else {
-            outputs(false, " \{f.name}")
+        } else {
+          if !doneany && isdb(DB_BASIC) {
+            db_print(DB_BASIC, "Removing intermediate files...\n")
+          }
+          if !run_silent.val {
+            if !doneany {
+              outputs(false, "rm \{f.name}")
+              doneany = true
+            } else {
+              outputs(false, " \{f.name}")
+            }
           }
         }
         match failed_err {

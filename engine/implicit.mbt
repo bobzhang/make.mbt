@@ -728,7 +728,7 @@ async fn pattern_search(
                 found_compat_rule = true
               }
               if vpaths.val is Some(_) || general_vpath.val is Some(_) {
-                match vpath_search(dname) {
+                match vpath_search(dname, need_mtime=false) {
                   Some((vname, _, _, _)) => {
                     if dbg_imp {
                       dbs_print(

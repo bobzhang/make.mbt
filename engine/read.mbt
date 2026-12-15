@@ -1266,6 +1266,13 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
     if ebuf.floc.lineno == 1UL &&
       line.length() > 0 &&
       line[0].to_int() == 0xFEFF {
+      if isdb(DB_BASIC) {
+        match ebuf.floc.filenm {
+          Some(fnm) =>
+            db_print(DB_BASIC, "Skipping UTF-8 BOM in makefile '\{fnm}'\n")
+          None => db_print(DB_BASIC, "Skipping UTF-8 BOM in makefile buffer\n")
+        }
+      }
       line = str_slice(line, 1, line.length())
     }
 
@@ -1755,6 +1762,24 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
 
   let orig_filename = filename_in
   let mut filename = filename_in
+  if isdb(DB_VERBOSE) {
+    let sb = StringBuilder()
+    sb.write_string("Reading makefile '\{filename}'")
+    if (flags & RM_NO_DEFAULT_GOAL) != 0 {
+      sb.write_string(" (no default goal)")
+    }
+    if (flags & RM_INCLUDED) != 0 {
+      sb.write_string(" (search path)")
+    }
+    if (flags & RM_DONTCARE) != 0 {
+      sb.write_string(" (don't care)")
+    }
+    if (flags & RM_NO_TILDE) != 0 {
+      sb.write_string(" (no ~ expansion)")
+    }
+    sb.write_string("...\n")
+    db_print(DB_VERBOSE, sb.to_string())
+  }
   if (flags & RM_NO_TILDE) == 0 && filename.length() > 0 && filename[0] == '~' {
     match tilde_expand_async(filename) {
       Some(expanded) => filename = expanded
@@ -1873,6 +1898,9 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
 /// C: read_all_makefiles() in read.c
 pub async fn read_all_makefiles(makefiles : Array[String]) -> GoalDep? {
   let _ = define_variable("MAKEFILE_LIST", "", OFile, false)
+  if isdb(DB_BASIC) {
+    db_print(DB_BASIC, "Reading makefiles...\n")
+  }
 
   // First read any makefiles listed in the MAKEFILES variable.
   let mf_val = allocated_expand_variable("MAKEFILES")

@@ -709,6 +709,53 @@ pub async fn os_read_file_bytes(path : String) -> Bytes {
 }
 
 ///|
+/// Write text to a file using lossless surrogateescape inverse encoding (truncate or append; async),
+/// distinguishing open vs write errors for GNU Make's `$(file >...)` diagnostics.
+pub async fn os_file_write_text(
+  path : String,
+  content : String,
+  append~ : Bool = false,
+) -> Result[Unit, (String, String)] {
+  let resolved = os_resolve_path(path)
+  let bytes = os_string_to_bytes(content)
+  let create_mode : @afs.CreateMode = if append {
+    OpenOrCreate
+  } else {
+    CreateOrTruncate
+  }
+  let f = @afs.open(resolved, mode=WriteOnly, append~, create_mode~) catch {
+    err => return Err(("open", os_error_message(err)))
+  }
+  defer f.close()
+  f.write(bytes[:]) catch {
+    err => return Err(("write", os_error_message(err)))
+  }
+  Ok(())
+}
+
+///|
+/// Read text from a file using lossless surrogateescape decoding (async),
+/// distinguishing open (incl. ENOENT) vs read errors for GNU Make's `$(file <...)` diagnostics.
+pub async fn os_file_read_text(
+  path : String,
+) -> Result[String?, (String, String)] {
+  let resolved = os_resolve_path(path)
+  let f = @afs.open(resolved, mode=ReadOnly) catch {
+    err =>
+      if os_is_not_found(err) {
+        return Ok(None)
+      } else {
+        return Err(("open", os_error_message(err)))
+      }
+  }
+  defer f.close()
+  let raw = f.read_all() catch {
+    err => return Err(("read", os_error_message(err)))
+  }
+  Ok(Some(os_bytes_to_string(raw)))
+}
+
+///|
 /// Write text to a file using lossless surrogateescape inverse encoding (truncate or append; async).
 pub async fn os_write_file_text(
   path : String,
@@ -1269,7 +1316,7 @@ pub async fn os_check_tmpdir_writable() -> Bool {
     }
     let path = sb.to_string()
     let ok = try {
-      @afs.write_binary(path, empty[:], create_mode=CreateNew)
+      @afs.write_binary(path, empty[:], create_mode=CreateNew, permission=0o600)
       true
     } catch {
       _ => false
@@ -1312,7 +1359,12 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
     }
     let path = sb.to_string()
     let ok = try {
-      @afs.write_binary(path, content[:], create_mode=CreateNew)
+      @afs.write_binary(
+        path,
+        content[:],
+        create_mode=CreateNew,
+        permission=0o600,
+      )
       true
     } catch {
       _ => false

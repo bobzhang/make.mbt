@@ -175,6 +175,7 @@ pub fn gpath_search(file : String, len : Int32) -> Bool {
 pub async fn selective_vpath_search(
   path : Vpath,
   file : String,
+  need_mtime~ : Bool = true,
 ) -> (String, UInt64, Int32)? {
   let not_target = match lookup_file(file) {
     None => true
@@ -232,7 +233,7 @@ pub async fn selective_vpath_search(
         match os_stat_mtime(candidate) {
           None => continue
           Some((sec, nsec)) =>
-            if mtime is None {
+            if need_mtime && mtime is None {
               mtime = Some(file_timestamp_cons(Some(candidate), sec, nsec))
             }
         }
@@ -250,7 +251,10 @@ pub async fn selective_vpath_search(
 ///|
 /// C: vpath_search() in vpath.c
 /// Returns Some((found_path, mtime, vpath_index, path_index)) or None.
-pub async fn vpath_search(file : String) -> (String, UInt64, Int32, Int32)? {
+pub async fn vpath_search(
+  file : String,
+  need_mtime~ : Bool = true,
+) -> (String, UInt64, Int32, Int32)? {
   if file.length() == 0 ||
     file[0] == '/' ||
     (vpaths.val is None && general_vpath.val is None) {
@@ -261,7 +265,7 @@ pub async fn vpath_search(file : String) -> (String, UInt64, Int32, Int32)? {
   let mut cur = vpaths.val
   while cur is Some(v) {
     if pattern_matches(v.pattern, v.percent, file) {
-      match selective_vpath_search(v, file) {
+      match selective_vpath_search(v, file, need_mtime~) {
         Some((found, mtime, pidx)) => return Some((found, mtime, vidx, pidx))
         None => ()
       }
@@ -272,7 +276,7 @@ pub async fn vpath_search(file : String) -> (String, UInt64, Int32, Int32)? {
 
   match general_vpath.val {
     Some(gv) =>
-      match selective_vpath_search(gv, file) {
+      match selective_vpath_search(gv, file, need_mtime~) {
         Some((found, mtime, pidx)) => return Some((found, mtime, vidx, pidx))
         None => ()
       }

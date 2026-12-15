@@ -389,10 +389,12 @@ async fn parse_numeric(s : String, msg : String) -> Int64 {
   let max_neg : UInt64 = 9223372036854775808UL // -INT64_MIN
   let limit = if neg { max_neg } else { max_pos }
   let mut overflow = false
+  let mut trailing_bad = false
   while i < end {
     let ch = s[i].to_int()
     if !is_digit(ch) {
-      fatal(expanding_var.val.val, "\{msg}: '\{s}'")
+      trailing_bad = true
+      break
     }
     let d = (ch - '0'.to_int()).to_uint64()
     if !overflow {
@@ -406,6 +408,9 @@ async fn parse_numeric(s : String, msg : String) -> Int64 {
   }
   if overflow {
     fatal(expanding_var.val.val, "\{msg}: '\{s}' out of range")
+  }
+  if trailing_bad {
+    fatal(expanding_var.val.val, "\{msg}: '\{s}'")
   }
   if neg {
     if acc == max_neg {
@@ -641,8 +646,10 @@ async fn func_file(out : StringBuilder, argv : Array[String]) -> Unit {
       } else {
         content
       }
-      os_write_file_text(nm, to_write, append=is_append) catch {
-        err => fatal(reading_file.val, "open: \{nm}: \{os_error_message(err)}")
+      match os_file_write_text(nm, to_write, append=is_append) {
+        Ok(_) => ()
+        Err((phase, emsg)) =>
+          fatal(reading_file.val, "\{phase}: \{nm}: \{emsg}")
       }
     } else {
       os_open_write_empty(nm, append=is_append) catch {
@@ -659,12 +666,19 @@ async fn func_file(out : StringBuilder, argv : Array[String]) -> Unit {
     }
     let end = end_of_token_idx(fn_arg, start)
     let nm = str_slice(fn_arg, start, end)
-    let raw = os_read_file_text(nm) catch {
-      err => {
-        if os_is_not_found(err) {
-          return
+    let raw = match os_file_read_text(nm) {
+      Ok(None) => {
+        if isdb(DB_VERBOSE) {
+          db_print(
+            DB_VERBOSE,
+            "file: Failed to open '\{nm}': No such file or directory\n",
+          )
         }
-        fatal(reading_file.val, "open: \{nm}: \{os_error_message(err)}")
+        return
+      }
+      Ok(Some(txt)) => txt
+      Err((phase, emsg)) => {
+        fatal(reading_file.val, "\{phase}: \{nm}: \{emsg}")
         ""
       }
     }

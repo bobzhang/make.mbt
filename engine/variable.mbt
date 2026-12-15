@@ -1565,8 +1565,8 @@ pub fn format_variable_data_base() -> String {
 }
 
 ///|
-/// Reset variable database and state (called by reset_globals).
-pub async fn reset_variable_globals() -> Unit {
+/// Reset variable database and state (called by reset_globals and run_make_main).
+pub async fn reset_variable_globals(init_defaults~ : Bool = true) -> Unit {
   env_recursion.val = 0UL
   variable_changenum.val = 0UL
   last_variables_changenum.val = 0UL
@@ -1582,7 +1582,9 @@ pub async fn reset_variable_globals() -> Unit {
   default_goal_var.val = None
   shell_var_value.val = None
   reset_makeflags_hook.val = None
-  init_special_variables()
-  define_automatic_variables()
-  let _ = define_variable(".SHELLFLAGS", "-c", ODefault, false)
+  if init_defaults {
+    init_special_variables()
+    define_automatic_variables()
+    let _ = define_variable(".SHELLFLAGS", "-c", ODefault, false)
+  }
 }
