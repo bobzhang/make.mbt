@@ -231,6 +231,110 @@ pub fn os_string_to_bytes(s : String) -> Bytes {
 }
 
 ///|
+/// Return the index of the first lone surrogate (0xD800..0xDFFF not part of a valid
+/// surrogate pair) in `s`, or -1 if `s` is already valid UTF-16.
+fn first_lone_surrogate_idx(s : String) -> Int32 {
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let c = s[i].to_int()
+    if c >= 0xD800 && c <= 0xDFFF {
+      if c <= 0xDBFF && i + 1 < len {
+        let c2 = s[i + 1].to_int()
+        if c2 >= 0xDC00 && c2 <= 0xDFFF {
+          i += 2
+          continue
+        }
+      }
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+///|
+/// Sanitize a MoonBit String before passing it to stdlib host boundaries
+/// (`@process`, `@xfs`, `@afs`, `@env`) that require valid UTF-16 with no lone surrogates.
+/// Fast-paths valid strings by returning `s` unchanged; replaces lone surrogates
+/// (`U+D800..U+DFFF`) with `U+FFFD`.
+pub fn os_sanitize_utf16_for_host(s : String) -> String {
+  let first = first_lone_surrogate_idx(s)
+  if first < 0 {
+    return s
+  }
+  let len = s.length()
+  let sb = StringBuilder(capacity=len)
+  if first > 0 {
+    sb.write_string(str_slice(s, 0, first))
+  }
+  let mut i = first
+  while i < len {
+    let c = s[i].to_int()
+    if c >= 0xD800 && c <= 0xDFFF {
+      if c <= 0xDBFF && i + 1 < len {
+        let c2 = s[i + 1].to_int()
+        if c2 >= 0xDC00 && c2 <= 0xDFFF {
+          let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00)
+          sb.write_char(cp.unsafe_to_char())
+          i += 2
+          continue
+        }
+      }
+      sb.write_char('\u{FFFD}')
+      i += 1
+    } else {
+      sb.write_char(c.unsafe_to_char())
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn os_host_path(path : String) -> String {
+  os_sanitize_utf16_for_host(os_resolve_path(path))
+}
+
+///|
+fn os_sanitize_args_for_host(args : Array[String]) -> Array[String] {
+  let mut dirty = false
+  for a in args {
+    if first_lone_surrogate_idx(a) >= 0 {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    return args
+  }
+  let out : Array[String] = Array(capacity=args.length())
+  for a in args {
+    out.push(os_sanitize_utf16_for_host(a))
+  }
+  out
+}
+
+///|
+fn os_sanitize_env_for_host(env : Map[String, String]) -> Map[String, String] {
+  let mut dirty = false
+  for k, v in env {
+    if first_lone_surrogate_idx(k) >= 0 || first_lone_surrogate_idx(v) >= 0 {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    return env
+  }
+  let out : Map[String, String] = Map([], capacity=env.length())
+  for k, v in env {
+    out[os_sanitize_utf16_for_host(k)] = os_sanitize_utf16_for_host(v)
+  }
+  out
+}
+
+///|
 /// Start capturing stdout/stderr for unit testing.
 pub fn start_output_capture() -> Unit {
   stdout_capture.val = Some(StringBuilder())
@@ -366,7 +470,7 @@ pub async fn os_can_execute(path : String) -> Bool {
   if path.length() == 0 {
     return false
   }
-  @afs.can_execute(os_resolve_path(path)) catch {
+  @afs.can_execute(os_host_path(path)) catch {
     _ => false
   }
 }
@@ -377,7 +481,7 @@ pub fn os_path_exists(path : String) -> Bool {
   if path.length() == 0 {
     return false
   }
-  @xfs.path_exists(os_resolve_path(path))
+  @xfs.path_exists(os_host_path(path))
 }
 
 ///|
@@ -386,7 +490,7 @@ pub fn os_is_dir(path : String) -> Bool {
   if path.length() == 0 {
     return false
   }
-  @xfs.is_dir(os_resolve_path(path)) catch {
+  @xfs.is_dir(os_host_path(path)) catch {
     _ => false
   }
 }
@@ -397,7 +501,7 @@ pub fn os_is_file(path : String) -> Bool {
   if path.length() == 0 {
     return false
   }
-  @xfs.is_file(os_resolve_path(path)) catch {
+  @xfs.is_file(os_host_path(path)) catch {
     _ => false
   }
 }
@@ -411,7 +515,7 @@ pub fn os_file_kind(
   if path.length() == 0 {
     return None
   }
-  Some(@xfs.kind(os_resolve_path(path), follow_symlink~)) catch {
+  Some(@xfs.kind(os_host_path(path), follow_symlink~)) catch {
     _ => None
   }
 }
@@ -426,7 +530,7 @@ pub fn os_stat_mtime(
     return None
   }
   try {
-    let ts = @xfs.mtime(os_resolve_path(path), follow_symlink~)
+    let ts = @xfs.mtime(os_host_path(path), follow_symlink~)
     Some((ts.sec(), ts.nsec()))
   } catch {
     _ => None
@@ -439,7 +543,7 @@ pub fn os_stat_identity(path : String) -> @xfs.FileIdentity? {
   if path.length() == 0 {
     return None
   }
-  @xfs.identity(os_resolve_path(path)) catch {
+  @xfs.identity(os_host_path(path)) catch {
     _ => None
   }
 }
@@ -452,7 +556,7 @@ pub fn os_read_dir(path : String) -> Array[String]? {
     return None
   }
   try {
-    let entries = @xfs.read_dir(os_resolve_path(path))
+    let entries = @xfs.read_dir(os_host_path(path))
     let res : Array[String] = Array(capacity=entries.length())
     for e in entries {
       res.push(e)
@@ -478,7 +582,7 @@ pub fn OpenReadFile::close(self : OpenReadFile) -> Unit {
 /// Open a file read-only and read all its bytes decoded losslessly via surrogateescape,
 /// keeping the fd open until caller closes it.
 pub async fn os_open_and_read_text(path : String) -> (OpenReadFile, String) {
-  let f = @afs.open(os_resolve_path(path), mode=ReadOnly)
+  let f = @afs.open(os_host_path(path), mode=ReadOnly)
   errdefer f.close()
   let raw = f.read_all()
   ({ file: f, }, os_bytes_to_string(raw))
@@ -495,7 +599,7 @@ pub async fn os_stat_mtime_result(
   if path.length() == 0 {
     return Ok(None)
   }
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   try {
     let ts = @xfs.mtime(resolved, follow_symlink~)
     return Ok(Some((ts.sec(), ts.nsec())))
@@ -523,7 +627,7 @@ pub async fn os_file_kind_result(
     return Ok(None)
   }
   try {
-    let k = @afs.kind(os_resolve_path(path), follow_symlink~)
+    let k = @afs.kind(os_host_path(path), follow_symlink~)
     Ok(Some(k))
   } catch {
     @os_error.OsError(NotFound, ..) | @os_error.OsError(NotDirectory, ..) =>
@@ -570,12 +674,12 @@ async fn os_find_in_host_path(prog : String) -> String? {
 /// Read a single-hop symlink target via `readlink -- <path>` resolved through PATH
 /// (used only when `-L` encounters a symlink). Decodes output via surrogateescape.
 pub async fn os_readlink_result(path : String) -> Result[String, String] {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   if resolved.length() == 0 {
     return Err("No such file or directory")
   }
   let readlink_bin = match os_find_in_host_path("readlink") {
-    Some(p) => p
+    Some(p) => os_sanitize_utf16_for_host(p)
     None => "/usr/bin/readlink"
   }
   let res = @process.run(
@@ -698,14 +802,14 @@ pub async fn os_isatty_name(fd : Int32) -> String? {
 ///|
 /// Read entire file decoded losslessly via surrogateescape (async, uses @afs for accurate OsError).
 pub async fn os_read_file_text(path : String) -> String {
-  let raw = @afs.read_binary(os_resolve_path(path))
+  let raw = @afs.read_binary(os_host_path(path))
   os_bytes_to_string(raw)
 }
 
 ///|
 /// Read entire file as bytes (async, uses @afs for accurate OsError).
 pub async fn os_read_file_bytes(path : String) -> Bytes {
-  @afs.read_binary(os_resolve_path(path))
+  @afs.read_binary(os_host_path(path))
 }
 
 ///|
@@ -716,7 +820,7 @@ pub async fn os_file_write_text(
   content : String,
   append~ : Bool = false,
 ) -> Result[Unit, (String, String)] {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let bytes = os_string_to_bytes(content)
   let create_mode : @afs.CreateMode = if append {
     OpenOrCreate
@@ -739,7 +843,7 @@ pub async fn os_file_write_text(
 pub async fn os_file_read_text(
   path : String,
 ) -> Result[String?, (String, String)] {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let f = @afs.open(resolved, mode=ReadOnly) catch {
     err =>
       if os_is_not_found(err) {
@@ -762,7 +866,7 @@ pub async fn os_write_file_text(
   content : String,
   append~ : Bool = false,
 ) -> Unit {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let bytes = os_string_to_bytes(content)
   if append {
     @afs.write_binary(resolved, bytes[:], append=true, create_mode=OpenOrCreate)
@@ -774,7 +878,7 @@ pub async fn os_write_file_text(
 ///|
 /// Open/create or touch a file without writing data (for $(file >foo) with no 2nd arg).
 pub async fn os_open_write_empty(path : String, append~ : Bool = false) -> Unit {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let create_mode : @afs.CreateMode = if append {
     OpenOrCreate
   } else {
@@ -787,11 +891,11 @@ pub async fn os_open_write_empty(path : String, append~ : Bool = false) -> Unit 
 ///|
 /// Resolve canonical realpath (following symlinks). Returns None if path doesn't exist or fails.
 pub async fn os_realpath(path : String) -> String? {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   try {
     let rp = @afs.realpath(resolved)
     // Verify the resolved path exists (matching GNU Make's stat check).
-    if @afs.exists(rp) {
+    if @afs.exists(os_sanitize_utf16_for_host(rp)) {
       Some(rp)
     } else {
       None
@@ -804,19 +908,19 @@ pub async fn os_realpath(path : String) -> String? {
 ///|
 /// Create a directory (resolved against logical cwd).
 pub fn os_create_dir(path : String) -> Unit raise {
-  @xfs.create_dir(os_resolve_path(path))
+  @xfs.create_dir(os_host_path(path))
 }
 
 ///|
 /// Remove a file (resolved against logical cwd).
 pub fn os_remove_file(path : String) -> Unit raise {
-  @xfs.remove_file(os_resolve_path(path))
+  @xfs.remove_file(os_host_path(path))
 }
 
 ///|
 /// Remove a directory recursively (async).
 pub async fn os_remove_recursive(path : String) -> Unit nocancel {
-  @afs.remove(os_resolve_path(path), recursive=true, allow_missing=true)
+  @afs.remove(os_host_path(path), recursive=true, allow_missing=true)
 }
 
 ///|
@@ -828,7 +932,7 @@ pub fn os_get_env_vars() -> Map[String, String] {
 ///|
 /// Get a single environment variable from the host process.
 pub fn os_get_env_var(name : String) -> String? {
-  @env.get_env_var(name)
+  @env.get_env_var(os_sanitize_utf16_for_host(name))
 }
 
 ///|
@@ -864,7 +968,7 @@ pub async fn os_create_output_tmpfile() -> String? {
     Some(d) => if d.length() > 0 { d } else { "/tmp" }
     None => "/tmp"
   }
-  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
+  let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
   let hex = "0123456789abcdef"
   let empty = Bytes::make(0, b'\x00')
   for attempt = 0; attempt < 64; attempt = attempt + 1 {
@@ -904,7 +1008,12 @@ pub async fn os_append_file_bytes(path : String, b : Bytes) -> Unit {
   if b.length() == 0 {
     return
   }
-  @afs.write_binary(path, b[:], append=true, create_mode=OpenOrCreate)
+  @afs.write_binary(
+    os_sanitize_utf16_for_host(path),
+    b[:],
+    append=true,
+    create_mode=OpenOrCreate,
+  )
 }
 
 ///|
@@ -917,8 +1026,8 @@ pub async fn os_run_process_collect(
   cwd? : String,
 ) -> (Int32, Bytes) {
   let workdir = match cwd {
-    Some(d) => os_resolve_path(d)
-    None => os_get_cwd()
+    Some(d) => os_host_path(d)
+    None => os_sanitize_utf16_for_host(os_get_cwd())
   }
   let mut sync_out : Output? = None
   match output_context.val {
@@ -938,13 +1047,16 @@ pub async fn os_run_process_collect(
   let capture_err = sync_err_file is None &&
     (stderr_capture.val is Some(_) || sync_out is Some(_))
   let stderr_mode : @process.ProcessOutput = match sync_err_file {
-    Some(ep) => AppendFile(ep)
+    Some(ep) => AppendFile(os_sanitize_utf16_for_host(ep))
     None => if capture_err { Collect } else { Inherit }
   }
+  let host_prog = os_sanitize_utf16_for_host(prog)
+  let host_args = os_sanitize_args_for_host(args)
+  let host_env = os_sanitize_env_for_host(env)
   let res = @process.run(
-    prog,
-    args[:],
-    extra_env=env,
+    host_prog,
+    host_args[:],
+    extra_env=host_env,
     inherit_env=false,
     stdin=Inherit,
     stdout=Collect,
@@ -982,8 +1094,8 @@ pub async fn os_run_process_inherit(
   cwd? : String,
 ) -> Int32 {
   let workdir = match cwd {
-    Some(d) => os_resolve_path(d)
-    None => os_get_cwd()
+    Some(d) => os_host_path(d)
+    None => os_sanitize_utf16_for_host(os_get_cwd())
   }
   let capture_out = stdout_capture.val is Some(_)
   let capture_err = stderr_capture.val is Some(_)
@@ -997,10 +1109,13 @@ pub async fn os_run_process_inherit(
   } else {
     Inherit
   }
+  let host_prog = os_sanitize_utf16_for_host(prog)
+  let host_args = os_sanitize_args_for_host(args)
+  let host_env = os_sanitize_env_for_host(env)
   let res = @process.run(
-    prog,
-    args[:],
-    extra_env=env,
+    host_prog,
+    host_args[:],
+    extra_env=host_env,
     inherit_env=false,
     stdin=Inherit,
     stdout=stdout_mode,
@@ -1069,8 +1184,8 @@ pub async fn os_spawn_job_process(
   cwd? : String,
 ) -> (Int32, JobProcessHandle) {
   let workdir = match cwd {
-    Some(d) => os_resolve_path(d)
-    None => os_get_cwd()
+    Some(d) => os_host_path(d)
+    None => os_sanitize_utf16_for_host(os_get_cwd())
   }
   let stdin_mode : @process.ProcessInput = if good_stdin {
     Inherit
@@ -1083,7 +1198,7 @@ pub async fn os_spawn_job_process(
   let capture_err = (!use_tmpfiles && collect_output && !combine_stderr) ||
     (!use_tmpfiles && !collect_output && stderr_capture.val is Some(_))
   let stdout_mode : @process.ProcessOutput = match out_file {
-    Some(op) if collect_output => AppendFile(op)
+    Some(op) if collect_output => AppendFile(os_sanitize_utf16_for_host(op))
     _ => if capture_out { Collect } else { Inherit }
   }
   let stderr_mode : @process.ProcessOutput = if collect_output &&
@@ -1092,7 +1207,7 @@ pub async fn os_spawn_job_process(
     DuplicateStdout
   } else {
     match err_file {
-      Some(ep) if collect_output => AppendFile(ep)
+      Some(ep) if collect_output => AppendFile(os_sanitize_utf16_for_host(ep))
       _ =>
         if collect_output && combine_stderr {
           DuplicateStdout
@@ -1103,11 +1218,14 @@ pub async fn os_spawn_job_process(
         }
     }
   }
+  let host_prog = os_sanitize_utf16_for_host(prog)
+  let host_args = os_sanitize_args_for_host(args)
+  let host_env = os_sanitize_env_for_host(env)
   let proc = @process.spawn(
     tg,
-    prog,
-    args[:],
-    extra_env=env,
+    host_prog,
+    host_args[:],
+    extra_env=host_env,
     inherit_env=false,
     stdin=stdin_mode,
     stdout=stdout_mode,
@@ -1226,7 +1344,7 @@ pub async fn os_read_stdin_bytes() -> Bytes {
 /// Update the 12-byte ASCII `ar_date` field of an archive member header at `hdrpos`
 /// to the archive file's current mtime (seconds), matching ar_member_touch() in arscan.c.
 pub fn os_ar_write_date(path : String, hdrpos : Int64) -> Result[Unit, String] {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   try {
     let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenExisting)
     defer f.close()
@@ -1253,7 +1371,7 @@ pub fn os_ar_write_date(path : String, hdrpos : Int64) -> Result[Unit, String] {
 ///|
 /// Touch a file on disk: create if absent, or update mtime by rewriting 1 byte.
 pub async fn os_touch_file(path : String) -> Unit {
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenOrCreate)
   let sz = {
     errdefer f.close()
@@ -1275,7 +1393,7 @@ pub async fn os_touch_file(path : String) -> Unit {
 /// accurate OsError on ENOENT/ENOTDIR/EACCES without requiring +r permission)
 /// and updates logical cwd to its realpath.
 pub async fn os_chdir_logical(dir : String) -> Unit {
-  let resolved = os_resolve_path(dir)
+  let resolved = os_host_path(dir)
   if resolved.length() == 0 {
     let _ = @afs.kind("")
     return
@@ -1294,7 +1412,7 @@ pub async fn os_check_tmpdir_writable() -> Bool {
     Some(d) => if d.length() > 0 { d } else { "/tmp" }
     None => "/tmp"
   }
-  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
+  let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
   let hex = "0123456789abcdef"
   let empty = Bytes::make(0, b'\x00')
   for attempt = 0; attempt < 16; attempt = attempt + 1 {
@@ -1338,7 +1456,7 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
     Some(d) => if d.length() > 0 { d } else { "/tmp" }
     None => "/tmp"
   }
-  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
+  let tmpdir = normalize_cwd_path(os_host_path(tmpdir_raw))
   let hex = "0123456789abcdef"
   for attempt = 0; attempt < 100; attempt = attempt + 1 {
     let r1 = make_rand()
@@ -1390,7 +1508,7 @@ pub fn os_open_rand_file(path : String) -> OsRandFile? {
   if path.length() == 0 {
     return None
   }
-  let resolved = os_resolve_path(path)
+  let resolved = os_host_path(path)
   let file = @xfs.open(resolved, mode=@xfs.Mode::ReadOnly) catch {
     _ => return None
   }
@@ -1471,7 +1589,9 @@ fn pad_zero_int(v : Int32, width : Int32) -> String {
 
 ///|
 fn load_tzif_zone(id : String, path : String) -> @time.Zone? {
-  let bytes = @xfs.read_file_to_bytes(path) catch { _ => return None }
+  let bytes = @xfs.read_file_to_bytes(os_sanitize_utf16_for_host(path)) catch {
+    _ => return None
+  }
   let z = @time.Zone::from_tzif(id, bytes[:]) catch { _ => return None }
   Some(z)
 }

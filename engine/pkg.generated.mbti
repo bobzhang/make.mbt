@@ -647,6 +647,8 @@ pub async fn os_run_process_collect(String, Array[String], Map[String, String], 
 
 pub async fn os_run_process_inherit(String, Array[String], Map[String, String], cwd? : String) -> Int32
 
+pub fn os_sanitize_utf16_for_host(String) -> String
+
 pub fn os_set_cwd(String) -> Unit
 
 pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult], Int32, String, Array[String], Map[String, String], Bool, Bool, out_file? : String?, err_file? : String?, combine_stderr? : Bool, cwd? : String) -> (Int32, JobProcessHandle)
@@ -774,6 +776,8 @@ pub fn reset_commands_globals() -> Unit
 pub fn reset_dir_globals() -> Unit
 
 pub fn reset_env_override() -> Unit
+
+pub fn reset_expand_globals() -> Unit
 
 pub fn reset_file_globals() -> Unit
 

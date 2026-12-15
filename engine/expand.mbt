@@ -1,6 +1,24 @@
 // Variable expansion engine (port of expand.c).
 
 ///|
+/// Set while inside `expand_string_into_async` after `try_expand_string_sync` failed,
+/// preventing nested recursive expansions from re-entering `try_expand_string_sync`
+/// at every recursion level ($O(D^2)$/$O(D^3)$ blowup).
+let in_async_expand_fallback : Ref[Bool] = { val: false, }
+
+///|
+/// Pending fatal error detected during `try_expand_string_sync` (e.g. recursive variable
+/// `EXP_COUNT_MAX` exhaustion) so `expand_string_into` can emit `fatal()` immediately
+/// without re-running the entire recursion in the async path.
+let sync_fatal_error : Ref[(Floc?, String)?] = { val: None, }
+
+///|
+pub fn reset_expand_globals() -> Unit {
+  in_async_expand_fallback.val = false
+  sync_fatal_error.val = None
+}
+
+///|
 /// C: variable_append() in expand.c
 /// Recursively construct the value of an appending target/pattern-specific variable.
 async fn variable_append(
@@ -287,6 +305,21 @@ pub fn try_recursively_expand_sync(v : Variable) -> String? {
     return None
   }
   if v.expanding && v.exp_count == 0 {
+    let err_floc = match v.fileinfo {
+      Some(fi) =>
+        if fi.filenm is Some(_) {
+          Some(fi)
+        } else {
+          expanding_var.val.val
+        }
+      None => expanding_var.val.val
+    }
+    sync_fatal_error.val = Some(
+      (
+        err_floc,
+        "recursive variable '\{v.name}' references itself (eventually)",
+      ),
+    )
     return None
   }
   let saved_varp = expanding_var.val
@@ -310,8 +343,14 @@ pub fn try_recursively_expand_sync(v : Variable) -> String? {
   v.expanding = true
   let sb = StringBuilder()
   let ok = try_expand_string_sync(sb, v.value)
-  v.expanding = was_expanding
-  v.exp_count = saved_exp_count
+  if ok {
+    // Match C expand.c:199,251: clear expanding and do not restore decremented exp_count.
+    v.expanding = false
+  } else {
+    // Roll back state before falling back to async expansion.
+    v.expanding = was_expanding
+    v.exp_count = saved_exp_count
+  }
   if set_reading {
     reading_file.val = None
   }
@@ -509,10 +548,26 @@ pub async fn expand_string_into(out : StringBuilder, s : String) -> Unit {
   if len == 0 {
     return
   }
-  // Synchronous fast path: avoids async frames for pure expansions (including deep $(call)).
-  let fast_sb = StringBuilder(capacity=len)
-  if try_expand_string_sync(fast_sb, s) {
-    out.write_string(fast_sb.to_string())
+  if !in_async_expand_fallback.val {
+    // Synchronous fast path: avoids async frames for pure expansions (including deep $(call)).
+    sync_fatal_error.val = None
+    let fast_sb = StringBuilder(capacity=len)
+    if try_expand_string_sync(fast_sb, s) {
+      out.write_string(fast_sb.to_string())
+      return
+    }
+    match sync_fatal_error.val {
+      Some((floc, msg)) => {
+        sync_fatal_error.val = None
+        fatal(floc, msg)
+      }
+      None => ()
+    }
+    in_async_expand_fallback.val = true
+    defer {
+      in_async_expand_fallback.val = false
+    }
+    expand_string_into_async(out, s)
     return
   }
   expand_string_into_async(out, s)

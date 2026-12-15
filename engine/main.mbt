@@ -1862,6 +1862,7 @@ pub async fn reset_globals() -> Unit {
   reset_output_globals()
   warn_init()
   reset_dir_globals()
+  reset_expand_globals()
   reset_function_globals()
   reset_variable_globals()
   reset_file_globals()
@@ -1931,6 +1932,7 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
   reset_output_globals()
   warn_init()
   reset_dir_globals()
+  reset_expand_globals()
   reset_function_globals()
   // Initialize variable set without calling define_automatic_variables yet,
   // so host env vars (SHELL, MAKELEVEL, MAKEFILES) import cleanly first.

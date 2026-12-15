@@ -1505,7 +1505,13 @@ fn func_call_sync(out : StringBuilder, argv : Array[String]) -> Bool {
       call_max_args.val = i
       let ok = try_expand_variable_output_sync(out, fname)
       call_max_args.val = saved_max
-      v.exp_count = saved_exp_count
+      if ok {
+        // Match C function.c:2689: reset exp_count to 0 after successful expansion.
+        v.exp_count = 0
+      } else {
+        // Roll back state before falling back to async expansion.
+        v.exp_count = saved_exp_count
+      }
       pop_variable_scope()
       ok
     }
