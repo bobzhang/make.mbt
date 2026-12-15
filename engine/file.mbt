@@ -47,7 +47,7 @@ pub fn is_ordinary_mtime(ts : UInt64) -> Bool {
 
 ///|
 /// Status of the last attempt to update a file (enum update_status in filedef.h).
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum UpdateStatus {
   UsSuccess
   UsNone
@@ -57,7 +57,7 @@ pub(all) enum UpdateStatus {
 
 ///|
 /// State of commands for a file (enum cmd_state in filedef.h).
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum CmdState {
   CsNotStarted
   CsDepsRunning

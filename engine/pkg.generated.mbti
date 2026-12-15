@@ -2,6 +2,7 @@
 package "dii/make/engine"
 
 import {
+  "moonbitlang/core/debug",
   "moonbitlang/core/ref",
   "moonbitlang/x/fs",
 }
@@ -715,7 +716,7 @@ pub suberror MakeExit {
 }
 
 // Types and methods
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum CmdState {
   CsNotStarted
   CsDepsRunning
@@ -876,7 +877,7 @@ pub(all) struct TargetVars {
 }
 pub fn TargetVars::new(String) -> Self
 
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum UpdateStatus {
   UsSuccess
   UsNone
@@ -903,7 +904,7 @@ pub(all) struct Variable {
 }
 pub fn Variable::new(String, String) -> Self
 
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum VariableExport {
   VDefault
   VExport
@@ -911,7 +912,7 @@ pub(all) enum VariableExport {
   VIfSet
 }
 
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum VariableFlavor {
   FBogus
   FSimple
@@ -922,7 +923,7 @@ pub(all) enum VariableFlavor {
   FAppendValue
 }
 
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum VariableOrigin {
   ODefault
   OEnv
@@ -934,7 +935,7 @@ pub(all) enum VariableOrigin {
   OInvalid
 }
 
-#derive(Eq)
+#derive(Eq, @debug.Debug)
 pub(all) enum VariableScope {
   SGlobal
   STarget

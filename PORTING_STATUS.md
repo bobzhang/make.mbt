@@ -4,42 +4,45 @@ Reference C source: `.repos/make/src` (commit `c63a5bc6`).
 
 | C File | Target `.mbt` File | Status | Notes |
 | --- | --- | --- | --- |
-| `ar.c` | `engine/ar.mbt` | todo | Archive member support (`ar` format) |
+| `ar.c` | `engine/ar.mbt` | todo | Archive member support (`ar` format); `ar_name` and `ar_parse_name` ported in `dep.mbt` for WP2. |
 | `arscan.c` | `engine/arscan.mbt` | todo | Archive member scanning |
-| `commands.c` | `engine/commands.mbt` | todo | Automatic variables, `chop_commands` |
-| `default.c` | `engine/default.mbt` | todo | Default suffixes, rules, variables |
+| `commands.c` | `engine/commands.mbt` | done | `Commands`, `set_file_variables` (`@`, `<`, `%`, `*`, `?`, `^`, `+`, `|` + order-only upgrade + archive member/suffix stem + `.DEFAULT` `$< == $@`), `chop_commands` (multi-line continuations, `.ONESHELL`, `+`/`@`/`-`/`$(MAKE)`/`${MAKE}` flags), `delete_target`, `delete_file_targets`, `fatal_error_signal`, `print_commands`. (`execute_file_commands` / `new_job` wired in WP3.) |
+| `default.c` | `engine/default.mbt` | done | Full Unix defaults: `default_suffixes`, `default_pattern_rules`, `default_terminal_rules`, `default_suffix_rules`, `default_variables`, `set_default_suffixes`, `install_default_suffix_rules`, `install_default_implicit_rules`, `define_default_variables`, `undefine_default_variables`. |
+| `dep.h` | `engine/dep.mbt` | done | `Nameseq`, `Dep`, `GoalDep`, `RM_*` / `PARSEFS_*` flags, `parse_file_seq` (`./` stripping, escaping, `.WAIT`, archive groups `lib(a.o b.o)`, globbing, tilde expansion via Make `HOME`), `multi_glob`, `copy_dep`, `copy_dep_chain`, `ar_name`, `ar_parse_name`. |
 | `dir.c` | `engine/dir.mbt` | done | Directory cache (`command_count` invalidation, `file_exists_p`, `file_impossible*`) and GNU glob/fnmatch (`*`, `?`, `[...]`, `[!...]`, trailing `/`, `FNM_PERIOD`, sorted results, tilde expansion). Archive member globbing deferred to `ar.c`. |
 | `expand.c` | `engine/expand.mbt` | done | Full variable expansion, computed names, substitution references (`$(V:a=b)`, `$(V:a%b=c%d)`), recursive cycle detection, `env_recursion` (SV 10593), appending target/pattern vars, `--warn=undefined-var` hook. |
-| `file.c` | `engine/file.mbt` | todo | File database and special targets |
-| `function.c` | `engine/function.mbt` | done | All 38 GNU Make 4.4.90 built-in functions (`subst`, `patsubst`, `strip`, `findstring`, `filter`, `filter-out`, `sort`, `word`, `wordlist`, `words`, `firstword`, `lastword`, `dir`, `notdir`, `suffix`, `basename`, `addsuffix`, `addprefix`, `join`, `wildcard`, `realpath`, `abspath`, `if`, `or`, `and`, `foreach`, `let`, `call`, `value`, `eval`, `origin`, `flavor`, `shell`, `error`, `warning`, `info`, `file`, `intcmp`). `eval` dispatches via `eval_buffer_hook` (wired in WP2). |
-| `getopt.c` | `engine/main.mbt` | todo | Option parsing (integrated in `main.mbt`) |
-| `getopt1.c` | `engine/main.mbt` | todo | Long option parsing (integrated in `main.mbt`) |
+| `file.c` | `engine/file.mbt` | done | `File` (embedding WP1 `TargetVars`), `lookup_file`, `enter_file`, `rehash_file`, `rename_file`, `remove_intermediates`, `split_prereqs`, `enter_prereqs`, `expand_deps` (`.SECONDEXPANSION`), `expand_extra_prereqs`, `snap_deps` (all special targets: `.PHONY`, `.SUFFIXES`, `.DEFAULT`, `.PRECIOUS`, `.INTERMEDIATE`, `.NOTINTERMEDIATE`, `.SECONDARY`, `.SECONDEXPANSION`, `.DELETE_ON_ERROR`, `.IGNORE`, `.LOW_RESOLUTION_TIME`, `.SILENT`, `.EXPORT_ALL_VARIABLES`, `.NOTPARALLEL`, `.ONESHELL`, `.POSIX`, `.WAIT`, `.EXTRA_PREREQS`), `set_command_state`, `build_target_list`, `FILE_TIMESTAMP` helpers, `print_file_data_base`, `print_targets`. |
+| `function.c` | `engine/function.mbt` | done | All 38 GNU Make 4.4.90 built-in functions (`subst`, `patsubst`, `strip`, `findstring`, `filter`, `filter-out`, `sort`, `word`, `wordlist`, `words`, `firstword`, `lastword`, `dir`, `notdir`, `suffix`, `basename`, `addsuffix`, `addprefix`, `join`, `wildcard`, `realpath`, `abspath`, `if`, `or`, `and`, `foreach`, `let`, `call`, `value`, `eval`, `origin`, `flavor`, `shell`, `error`, `warning`, `info`, `file`, `intcmp`). `eval_buffer_hook` wired to `read.mbt::eval_buffer`. |
+| `getopt.c` | `engine/main.mbt` | todo | Option parsing (integrated in `main.mbt` in WP3) |
+| `getopt1.c` | `engine/main.mbt` | todo | Long option parsing (integrated in `main.mbt` in WP3) |
 | `guile.c` | `engine/function.mbt` | done | Stubbed as GNU Make built without Guile (`guile_gmake_setup` no-op; `$(guile ...)` treated as variable reference). |
-| `hash.c` | `engine/hash.mbt` | done (via Map) | MoonBit `Map` used directly for variable sets, directory cache, and function table. |
-| `implicit.c` | `engine/implicit.mbt` | todo | Implicit pattern rule search |
-| `job.c` | `engine/job.mbt` | todo | Recipe execution and job management (fast-path + shell execution helper in `function.mbt` for `$(shell)`). |
-| `load.c` | `engine/load.mbt` | todo | Stubbed as GNU Make built without `load` |
+| `hash.c` | `engine/hash.mbt` | done (via Map) | MoonBit `Map` used directly for variable sets, file database, directory cache, and function table. |
+| `implicit.c` | `engine/implicit.mbt` | todo | Implicit pattern rule search (WP3) |
+| `job.c` | `engine/job.mbt` | todo | Recipe execution and job management (WP3; fast-path + shell execution helper in `function.mbt` for `$(shell)`). |
+| `load.c` | `engine/load.mbt` | done | Stubbed as GNU Make built without dynamic `load` (`'load' is not supported on this platform`; `-load` silently ignored). |
 | `loadapi.c` | `engine/loadapi.mbt` | out of scope | Out of scope (dynamic C plugin loading) |
-| `main.c` | `engine/main.mbt` | partial | `reset_globals()` and CLI `--version` / `MakeExit` handling; full CLI/driver in WP2+. |
+| `main.c` | `engine/main.mbt` | partial | `reset_globals()`, `init_default_database()`, `finalize_database()`, `dump_database()`, CLI `--version` / `MakeExit` handling; full CLI/driver in WP3. |
 | `misc.c` | `engine/misc.mbt` | done | `stopchar_map`, token helpers (`find_next_token`, `next_token`, `end_of_token`, `strip_whitespace_bounds`), `lindex`, `skip_reference`, `collapse_continuations` (GNU & POSIX modes), `find_percent` / `find_char_unquote` / `find_map_unquote_token`, `alpha_compare`, `make_rand`, `make_toui`. |
 | `output.c` | `engine/output.mbt` | done | `Floc`, `message`, `error`, `fatal`, `perror_with_name`, `pfatal_with_name`, `outputs`, `log_working_directory` with exact `make:` / `make[N]:` / `file:line:` / `*** ...  Stop.` formats. `--output-sync` temp files deferred to parallel `-j` WP. |
 | `posixos.c` | `engine/os.mbt` | done | OS abstraction over `moonbitlang/x/fs`, `moonbitlang/core/async/fs` (for `realpath` and `OsError` strerror fidelity), `moonbitlang/core/async/process`, `moonbitlang/core/async/stdio`, `moonbitlang/core/env`. Logical cwd (`-C`/`CURDIR`) and test output capture hooks included. |
-| `read.c` | `engine/read.mbt` | todo | Makefile parser and `$(eval)` |
-| `remake.c` | `engine/remake.mbt` | todo | Goal evaluation and target remaking |
+| `read.c` | `engine/read.mbt` | done | Complete makefile parser: `read_all_makefiles`, `eval_makefile`, `eval_buffer` (wired to `eval_buffer_hook`), logical lines/continuations/CRLF/UTF-8 BOM/NUL warnings, comments, `.RECIPEPREFIX`, conditionals (`ifeq`/`ifneq`/`ifdef`/`ifndef`/`else`/`else if...`/`endif`), `define`/`endef` (all flavors + nesting), `override`/`export`/`unexport`/`private`/`undefine`, `include`/`-include`/`sinclude` with `-I` / default dirs / `.INCLUDE_DIRS`, `vpath` directives, explicit/pattern/static-pattern/double-colon/grouped (`&:`/`&::`) rules, order-only `|`, `.WAIT`, target- & pattern-specific variables, `.SECONDEXPANSION`, exact GNU Make diagnostics. |
+| `remake.c` | `engine/remake.mbt` | todo | Goal evaluation and target remaking (WP3) |
 | `remote-cstms.c` | — | out of scope | Remote execution (customs) |
 | `remote-stub.c` | — | out of scope | Remote execution stub |
-| `rule.c` | `engine/rule.mbt` | todo | Pattern rules and terminal rules |
+| `rule.c` | `engine/rule.mbt` | done | `Rule`, `Pspec`, `get_rule_defn`, `snap_implicit_rules` (`count_implicit_rule_limits`), `convert_to_pattern`, `new_pattern_rule`, `install_pattern_rule`, `create_pattern_rule`, `freerule`, terminal (`::`) rules, `print_rule_data_base`. |
 | `shuffle.c` | `engine/shuffle.mbt` | todo | `--shuffle` support |
 | `signame.c` | `engine/signame.mbt` | todo | Signal name mapping |
 | `strcache.c` | `engine/strcache.mbt` | done (via String) | MoonBit immutable `String` values replace C's string interning buffer. |
-| `variable.c` | `engine/variable.mbt` | done | Full variable sets/set lists, origins & precedence, all flavors (`=`, `:=`, `::=`, `:::=`, `?=`, `+=`, `!=`), `parse`/`assign`/`try`/`do_variable_definition`, target & pattern-specific variables (`TargetVars`), `private`, `merge_variable_set_lists`, export/unexport & `target_environment`, special vars (`.VARIABLES`, `.RECIPEPREFIX`, `.WARNINGS`, `MAKEFLAGS` hook), automatic D/F vars. `print_variable_data_base` (`-p`) deferred to WP2/3. |
+| `variable.c` | `engine/variable.mbt` | done | Full variable sets/set lists, origins & precedence, all flavors (`=`, `:=`, `::=`, `:::=`, `?=`, `+=`, `!=`), `parse`/`assign`/`try`/`do_variable_definition`, target & pattern-specific variables (`TargetVars`), `private`, `merge_variable_set_lists`, export/unexport & `target_environment`, special vars (`.VARIABLES`, `.RECIPEPREFIX`, `.WARNINGS`, `MAKEFLAGS` hook), automatic D/F vars, `format_variable_data_base`. |
 | `version.c` | `engine/variable.mbt` | done | `MAKE_VERSION_STRING = "4.4.90"`, `MAKE_HOST_STRING = "moonbit"`. |
-| `vpath.c` | `engine/vpath.mbt` | todo | `VPATH` and `vpath` directive search |
+| `vpath.c` | `engine/vpath.mbt` | done | `Vpath`, `build_vpath_lists`, `construct_vpath_list`, `selective_vpath_search`, `vpath_search`, `gpath_search`, `print_vpath_data_base`. |
 | `warning.c` | `engine/warning.mbt` | done | Full `--warn` and `.WARNINGS` decoding/encoding and `emit_warning` (`circular-dep`, `invalid-ref`, `invalid-var`, `undefined-var`). |
 
-## Design Decisions (WP1)
+## Design Decisions (WP1 & WP2)
 - **Fatal exits (`MakeExit`)**: `fatal()` and `die()` raise `pub suberror MakeExit(Int)` after writing the exact GNU Make diagnostic to stderr and closing stdio directory logging. `run_main()` catches `MakeExit(code)` and calls `os_exit(code)`, while unit tests can catch `MakeExit` cleanly without terminating the test runner.
-- **Async stdio & OS layer**: Because `@stdio.stdout.text.write_string` / `@stdio.stderr.text.write_string` and `@process.run` are `async`, diagnostic emission (`outputs`/`error`/`fatal`), warning checks, variable lookups/definitions, expansion, and functions are `async fn`, while pure string/token/pattern/glob helpers remain synchronous. Both `moonbitlang/x/fs` (sync directory/stat ops) and `moonbitlang/core/async/fs` (`realpath`, exact POSIX `OsError` `strerror` messages for `$(file)`) are wrapped inside `engine/os.mbt`.
-- **Target variable container (`TargetVars`)**: `variable.mbt` and `expand.mbt` operate on `TargetVars` (holding target `variables`, `pat_variables`, `parent`, `double_colon`, `cmds_fileinfo`) so target- and pattern-specific variable inheritance can be tested in WP1 and embedded directly by `File` in WP2.
-- **Hooks for WP2**: `eval_buffer_hook` (for `$(eval)`) and `reset_makeflags_hook` (for `MAKEFLAGS`) are exposed as `Ref` hooks wired when `read.mbt` and `main.mbt` CLI parsing are ported in WP2.
+- **Async stdio & OS layer**: Because `@stdio.stdout.text.write_string` / `@stdio.stderr.text.write_string` and `@process.run` are `async`, diagnostic emission (`outputs`/`error`/`fatal`), warning checks, variable lookups/definitions, expansion, functions, and makefile parsing are `async fn`, while pure string/token/pattern/glob helpers remain synchronous. Both `moonbitlang/x/fs` (sync directory/stat ops) and `moonbitlang/core/async/fs` (`realpath`, exact POSIX `OsError` `strerror` messages for `$(file)` and makefile reads) are wrapped inside `engine/os.mbt`.
+- **Target variable container (`TargetVars`) & `File`**: `File` embeds `vars : TargetVars` and synchronizes `vars.name`, `vars.cmds_fileinfo`, `vars.parent`, and `vars.double_colon` via `file_set_cmds`, `file_set_parent`, `file_set_double_colon`, and `rename_file`, integrating WP1's variable/expansion engine directly with WP2's file database.
+- **Database initialization separation**: `reset_globals()` resets all engine state, wires `eval_buffer_hook` to `eval_buffer`, and creates empty `.DEFAULT`, `.SUFFIXES`, and `.DEFAULT_GOAL` entries so unit tests start with a clean database. Full GNU Make startup is provided by `init_default_database()` (pre-read) and `finalize_database()` (post-read).
+- **Hooks**: `eval_buffer_hook` is now wired to `read.mbt::eval_buffer`. `reset_makeflags_hook` will be wired when `main.mbt` CLI option parsing is ported in WP3.
+- **Default `.LIBPATTERNS`**: Set to `"lib%.so lib%.a"` (Unix default); platform-specific Apple `.dylib` variant can be revisited if needed during WP3 GNU suite testing.
 - **Sequential global-state tests**: `engine/moon.pkg` sets `max_concurrent_tests = 1` so `async test` blocks sharing C-style engine globals (`reset_globals()`) execute deterministically on both `wasm` and `native`.

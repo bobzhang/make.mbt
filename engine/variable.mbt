@@ -28,7 +28,7 @@ pub const MAKE_HOST_STRING : String = "moonbit"
 ///|
 /// Variable origin (enum variable_origin in variable.h).
 /// Increasing rank signifies less-overridable definitions.
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum VariableOrigin {
   ODefault
   OEnv
@@ -56,7 +56,7 @@ pub fn origin_rank(o : VariableOrigin) -> Int32 {
 
 ///|
 /// Variable assignment flavor (enum variable_flavor in variable.h).
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum VariableFlavor {
   FBogus
   FSimple // := or ::=
@@ -69,7 +69,7 @@ pub(all) enum VariableFlavor {
 
 ///|
 /// Variable export control (enum variable_export in variable.h).
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum VariableExport {
   VDefault
   VExport
@@ -79,7 +79,7 @@ pub(all) enum VariableExport {
 
 ///|
 /// Variable scope (enum variable_scope in variable.h).
-#derive(Eq)
+#derive(Eq, Debug)
 pub(all) enum VariableScope {
   SGlobal
   STarget
