@@ -7,11 +7,23 @@ import {
 }
 
 // Values
+pub const EXP_COUNT_MAX : Int32 = 32767
+
+pub const GNUMAKEFLAGS_NAME : String = "GNUMAKEFLAGS"
+
+pub const MAKEFLAGS_NAME : String = "MAKEFLAGS"
+
+pub const MAKELEVEL_NAME : String = "MAKELEVEL"
+
 pub const MAKE_FAILURE : Int32 = 2
+
+pub const MAKE_HOST_STRING : String = "moonbit"
 
 pub const MAKE_SUCCESS : Int32 = 0
 
 pub const MAKE_TROUBLE : Int32 = 1
+
+pub const MAKE_VERSION_STRING : String = "4.4.90"
 
 pub const MAP_BLANK : Int32 = 0x0002
 
@@ -53,9 +65,21 @@ pub const OUTPUT_SYNC_RECURSE : Int32 = 3
 
 pub const OUTPUT_SYNC_TARGET : Int32 = 2
 
+pub const RECIPEPREFIX_NAME : String = ".RECIPEPREFIX"
+
+pub const WARNINGS_NAME : String = ".WARNINGS"
+
+pub async fn allocated_expand_string(String) -> String
+
+pub async fn allocated_expand_variable(String) -> String
+
+pub async fn allocated_expand_variable_for_file(String, TargetVars?) -> String
+
 pub fn alpha_compare(String, String) -> Int32
 
 pub let always_make_flag : @ref.Ref[Bool]
+
+pub async fn assign_variable_definition(String, Floc?) -> Variable?
 
 pub fn char_at_or_nul(String, Int32) -> Int32
 
@@ -67,15 +91,35 @@ pub fn collapse_continuations(String) -> String
 
 pub let command_count : @ref.Ref[UInt64]
 
+pub fn create_new_variable_set() -> VariableSetList
+
+pub fn create_pattern_var(String, Int32) -> PatternVar
+
+pub let current_variable_set_list : @ref.Ref[VariableSetList]
+
 pub async fn decode_warn_actions(String, Floc?) -> Unit
 
+pub let default_goal_var : @ref.Ref[Variable?]
+
 pub let default_shell : @ref.Ref[String]
+
+pub async fn define_automatic_variables() -> Unit
+
+pub async fn define_variable(String, String, VariableOrigin, Bool) -> Variable
+
+pub async fn define_variable_global(String, String, VariableOrigin, Bool, Floc?) -> Variable
+
+pub async fn define_variable_in_set(String, String, VariableOrigin, Bool, VariableSet?, Floc?) -> Variable
+
+pub async fn define_variable_loc(String, String, VariableOrigin, Bool, Floc?) -> Variable
 
 pub async fn die(Int32) -> Unit
 
 pub fn dir_file_exists_p(String, String) -> Bool
 
 pub fn dir_name(String) -> String
+
+pub async fn do_variable_definition(Floc?, String, String, VariableOrigin, VariableFlavor, Bool, VariableScope) -> Variable
 
 pub async fn emit_warning(WarningType, Floc?, String) -> Unit
 
@@ -89,7 +133,21 @@ pub fn end_of_token_idx(String, Int32) -> Int32
 
 pub let env_overrides : @ref.Ref[Bool]
 
+pub let env_recursion : @ref.Ref[UInt64]
+
 pub async fn error(Floc?, String) -> Unit
+
+pub let eval_buffer_hook : @ref.Ref[(async (String, Floc?) -> Unit)?]
+
+pub async fn expand_argument(String, Int32, Int32) -> String
+
+pub async fn expand_string(String) -> String
+
+pub async fn expand_string_for_file(String, TargetVars?) -> String
+
+pub async fn expand_string_into(StringBuilder, String) -> Unit
+
+pub async fn expand_variable_output(StringBuilder, String) -> Unit
 
 pub let expanding_var : @ref.Ref[@ref.Ref[Floc?]]
 
@@ -113,11 +171,29 @@ pub fn find_percent(String) -> (String, Int32)
 
 pub fn fnmatch_component(String, String) -> Bool
 
+pub fn fold_newlines(String, Bool) -> String
+
+pub async fn func_shell_base(String, Bool) -> String
+
 pub fn glob_pattern(String) -> Array[String]
+
+pub fn guile_gmake_setup(Floc?) -> Int32
+
+pub async fn handle_function(StringBuilder, String, Int32) -> Int32?
 
 pub let ignore_errors_flag : @ref.Ref[Bool]
 
+pub async fn import_env_variables(Map[String, String]) -> Unit
+
+pub fn init_function_table() -> Unit
+
+pub async fn init_special_variables() -> Unit
+
+pub async fn initialize_file_variables(TargetVars, Bool) -> Unit
+
 pub fn initialize_stopchar_map() -> Unit
+
+pub fn install_file_context(TargetVars, Bool) -> (VariableSetList, Floc?)
 
 pub fn is_alnum(Int32) -> Bool
 
@@ -139,6 +215,14 @@ pub fn lindex(String, Int32, Int32, Int32) -> Int32
 
 pub async fn log_working_directory(Bool) -> Bool
 
+pub async fn lookup_variable(String) -> Variable?
+
+pub async fn lookup_variable_for_file(String, TargetVars?) -> Variable?
+
+pub async fn lookup_variable_in_set(String, VariableSet) -> Variable?
+
+pub fn make_abspath(String) -> String?
+
 pub fn make_rand() -> UInt32
 
 pub fn make_seed(UInt32) -> Unit
@@ -146,6 +230,8 @@ pub fn make_seed(UInt32) -> Unit
 pub fn make_toui(String) -> (UInt32, String?)
 
 pub let makelevel : @ref.Ref[UInt32]
+
+pub fn merge_variable_set_lists(@ref.Ref[VariableSetList?], VariableSetList?) -> Unit
 
 pub async fn message(Bool, String) -> Unit
 
@@ -160,6 +246,8 @@ pub let no_builtin_variables_flag : @ref.Ref[Bool]
 pub let not_parallel : @ref.Ref[Bool]
 
 pub let one_shell : @ref.Ref[Bool]
+
+pub fn origin_rank(VariableOrigin) -> Int32
 
 pub fn os_args() -> Array[String]
 
@@ -225,9 +313,19 @@ pub let output_sync : @ref.Ref[Int32]
 
 pub async fn outputs(Bool, String) -> Unit
 
+pub fn parse_variable_definition(String) -> ParsedVarDef?
+
+pub fn patsubst_expand(StringBuilder, String, String, String) -> Unit
+
+pub fn patsubst_expand_pat(StringBuilder, String, String, String, Int32, Int32) -> Unit
+
+pub fn pattern_matches(String, Int32, String) -> Bool
+
 pub async fn perror_with_name(String, String, String) -> Unit
 
 pub async fn pfatal_with_name(String, String) -> Unit
+
+pub fn pop_variable_scope() -> Unit
 
 pub let posix_pedantic : @ref.Ref[Bool]
 
@@ -237,13 +335,27 @@ pub let print_directory_flag : @ref.Ref[Int32]
 
 pub let program : @ref.Ref[String]
 
+pub fn push_new_variable_scope() -> VariableSetList
+
 pub let question_flag : @ref.Ref[Bool]
 
 pub let reading_file : @ref.Ref[Floc?]
 
 pub let rebuilding_makefiles : @ref.Ref[Bool]
 
+pub async fn recursively_expand(Variable) -> String
+
+pub async fn recursively_expand_for_file(Variable, TargetVars?) -> String
+
 pub fn reset_dir_globals() -> Unit
+
+pub fn reset_env_override() -> Unit
+
+pub fn reset_function_globals() -> Unit
+
+pub async fn reset_globals() -> Unit
+
+pub let reset_makeflags_hook : @ref.Ref[(async (VariableOrigin) -> Unit)?]
 
 pub fn reset_misc_globals() -> Unit
 
@@ -251,11 +363,19 @@ pub fn reset_os_globals() -> Unit
 
 pub fn reset_output_globals() -> Unit
 
+pub async fn reset_variable_globals() -> Unit
+
+pub fn restore_file_context(VariableSetList, Floc?, Bool) -> Unit
+
 pub async fn run_main() -> Unit
 
 pub let run_silent : @ref.Ref[Bool]
 
 pub let second_expansion : @ref.Ref[Bool]
+
+pub async fn shell_completed(Int32, Int32) -> Unit
+
+pub let shell_var_value : @ref.Ref[String?]
 
 pub fn should_print_dir() -> Bool
 
@@ -285,11 +405,21 @@ pub fn string_glob(String) -> String
 
 pub fn strip_whitespace_bounds(String) -> (Int32, Int32)
 
+pub fn subst_expand(StringBuilder, String, String, String, Bool) -> Unit
+
+pub async fn target_environment(TargetVars?, Bool) -> Map[String, String]
+
 pub fn tilde_expand(String) -> String?
 
 pub fn to_lower_ascii(Int32) -> Int32
 
 pub let touch_flag : @ref.Ref[Bool]
+
+pub async fn try_variable_definition(Floc?, String, VariableOrigin, VariableScope) -> Variable?
+
+pub async fn undefine_variable_global(Floc?, String, VariableOrigin) -> Unit
+
+pub async fn undefine_variable_in_set(Floc?, String, VariableOrigin, VariableSet?) -> Unit
 
 pub fn warn_check(WarningType) -> Bool
 
@@ -307,6 +437,8 @@ pub fn warn_set(WarningType, WarningAction) -> Unit
 
 pub fn warn_set_vardata(WarningData) -> Unit
 
+pub async fn warn_undefined(String) -> Unit
+
 pub fn warn_warned(WarningType) -> Bool
 
 // Errors
@@ -322,6 +454,102 @@ pub(all) struct Floc {
 }
 pub fn Floc::copy(Self) -> Self
 pub fn Floc::new(String?, UInt64, offset? : UInt64) -> Self
+
+pub struct ParsedVarDef {
+  raw_name : String
+  value : String
+  flavor : VariableFlavor
+  conditional : Bool
+  after_eq_idx : Int32
+}
+
+pub struct PatternVar {
+  mut next : PatternVar?
+  target : String
+  prefix_len : Int32
+  suffix : String
+  len : Int32
+  variable : Variable
+}
+
+pub(all) struct TargetVars {
+  name : String
+  mut variables : VariableSetList?
+  mut pat_variables : VariableSetList?
+  mut pat_searched : Bool
+  mut parent : TargetVars?
+  mut double_colon : TargetVars?
+  mut cmds_fileinfo : Floc?
+}
+pub fn TargetVars::new(String) -> Self
+
+pub(all) struct Variable {
+  mut name : String
+  mut value : String
+  mut fileinfo : Floc?
+  mut recursive : Bool
+  mut append : Bool
+  mut conditional : Bool
+  mut per_target : Bool
+  mut special : Bool
+  mut exportable : Bool
+  mut expanding : Bool
+  mut private_var : Bool
+  mut exp_count : Int32
+  mut flavor : VariableFlavor
+  mut origin : VariableOrigin
+  mut export_mode : VariableExport
+}
+pub fn Variable::new(String, String) -> Self
+
+#derive(Eq)
+pub(all) enum VariableExport {
+  VDefault
+  VExport
+  VNoExport
+  VIfSet
+}
+
+#derive(Eq)
+pub(all) enum VariableFlavor {
+  FBogus
+  FSimple
+  FRecursive
+  FExpand
+  FAppend
+  FShell
+  FAppendValue
+}
+
+#derive(Eq)
+pub(all) enum VariableOrigin {
+  ODefault
+  OEnv
+  OFile
+  OEnvOverride
+  OCommand
+  OOverride
+  OAutomatic
+  OInvalid
+}
+
+#derive(Eq)
+pub(all) enum VariableScope {
+  SGlobal
+  STarget
+  SPattern
+}
+
+pub struct VariableSet {
+  table : Map[String, Variable]
+}
+pub fn VariableSet::new() -> Self
+
+pub struct VariableSetList {
+  mut next : VariableSetList?
+  mut set : VariableSet
+  mut next_is_parent : Bool
+}
 
 #derive(Eq)
 pub(all) enum WarningAction {
