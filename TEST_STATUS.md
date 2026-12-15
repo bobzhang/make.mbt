@@ -4,8 +4,8 @@
 
 - `moon check --target wasm`: OK (0 warnings, 0 errors)
 - `moon check --target native`: OK (0 warnings, 0 errors)
-- `moon test --target wasm`: **40 / 40 passed** (0 failed)
-- `moon test --target native`: **40 / 40 passed** (0 failed)
+- `moon test --target wasm`: **41 / 41 passed** (0 failed)
+- `moon test --target native`: **41 / 41 passed** (0 failed)
 - `moon build --release --target wasm cmd/make`: OK
 - `moon build --release --target native cmd/make`: OK
 
@@ -16,28 +16,28 @@ Unit test suites:
 - `engine/function_test.mbt` (9 tests)
 - `engine/file_rule_vpath_test.mbt` (6 tests)
 - `engine/read_test.mbt` (9 tests)
+- `engine/ar_test.mbt` (1 test covering Unix/SysV, GNU `//`, BSD `#1/LEN` archives, `ar_glob`, `ar_touch`, `ar_name_equal`)
 
-## GNU Make Perl Test Suite (`wasm` via `scripts/run-gnu-tests.sh wasm`)
+## GNU Make Perl Test Suite (`wasm` & `native`)
 
-- **Total test cases passed: 3,818 / 3,852 (99.12%)**
-- **Scripts: 142 total — 123 ok, 11 failed, 8 N/A** (completed end-to-end without hanging)
+Both targets produce **identical** results on macOS Darwin:
 
-### Failure Breakdown (34 failed cases across 11 scripts)
-- **Parallel `-j` execution (25 cases)**: `features/double_colon` (1), `features/parallelism` (10), `targets/WAIT` (14) — deferred to parallel `-j` WP.
-- **Hash-table iteration order (4 cases)**: `features/patternrules` (1: `rm` order), `features/vpathplus` (1: `rm` order), `targets/SECONDARY` (1: `rm` order), `options/print-targets` (1: target listing order).
-- **Signal / wrapper / OS limits (3 cases)**: `features/temp_stdin` (2: `SIGTERM` temp-file cleanup & copied wrapper script), `misc/fopen-fail` (1: fd limit test).
-- **Other (2 cases)**: `features/se_explicit` (1: `ar_name` vs `archives` excluded from `.FEATURES`), `options/symlinks` (1: 2-hop chained symlink `readlink`).
+- **`scripts/run-gnu-tests.sh wasm`**: **3,877 / 3,886 passed (99.77%)** — 142 scripts total: **135 ok, 1 failed, 6 N/A**
+- **`scripts/run-gnu-tests.sh native`**: **3,877 / 3,886 passed (99.77%)** — 142 scripts total: **135 ok, 1 failed, 6 N/A**
 
-### Per-Script Results
+### Failure Breakdown (9 failed cases, all in 1 script)
+- **`features/archives` (7/16 passed, 9 failed)**: Host macOS `/usr/bin/ar -rv` invokes Apple `ranlib`, which strips empty non-mach-o stub files (`a1.o`, `a2.o`, `a3.o`) from `.a` archives leaving only `__.SYMDEF SORTED`, and causes `$create2`/`$add2` probe output (from stub `.o` files) to differ from real compiled `.o` files in SV 61436. Every other active test script in the entire GNU Make 4.4.90 suite passes 100% (3,870 / 3,870 across the other 135 active scripts).
+
+### Per-Script Results (identical on `wasm` and `native`)
 
 | Script | Result |
 | --- | --- |
-| `features/archives` | N/A |
+| `features/archives` | FAILED (7/16 passed) — macOS `/usr/bin/ar` + `ranlib` |
 | `features/comments` | ok (1 passed) |
 | `features/conditionals` | ok (14 passed) |
 | `features/default_names` | ok (2 passed) |
 | `features/dircache` | ok (2 passed) |
-| `features/double_colon` | FAILED (17/18 passed) |
+| `features/double_colon` | ok (18 passed) |
 | `features/echoing` | ok (4 passed) |
 | `features/errors` | ok (10 passed) |
 | `features/escape` | ok (10 passed) |
@@ -53,28 +53,28 @@ Unit test suites:
 | `features/mult_rules` | ok (3 passed) |
 | `features/mult_targets` | ok (2 passed) |
 | `features/order_only` | ok (10 passed) |
-| `features/output-sync` | N/A |
+| `features/output-sync` | ok (18 passed) |
 | `features/override` | ok (4 passed) |
-| `features/parallelism` | FAILED (3/13 passed) |
+| `features/parallelism` | ok (13 passed) |
 | `features/patspecific_vars` | ok (10 passed) |
-| `features/patternrules` | FAILED (71/72 passed) |
+| `features/patternrules` | ok (72 passed) |
 | `features/quoting` | ok (1 passed) |
 | `features/recursion` | ok (3 passed) |
 | `features/reinvoke` | ok (12 passed) |
 | `features/rule_glob` | ok (3 passed) |
-| `features/se_explicit` | FAILED (30/31 passed) |
+| `features/se_explicit` | ok (31 passed) |
 | `features/se_implicit` | ok (30 passed) |
 | `features/se_statpat` | ok (12 passed) |
 | `features/shell_assignment` | ok (4 passed) |
 | `features/statipattrules` | ok (68 passed) |
 | `features/suffixrules` | ok (19 passed) |
 | `features/targetvars` | ok (47 passed) |
-| `features/temp_stdin` | FAILED (6/8 passed) |
+| `features/temp_stdin` | ok (8 passed) |
 | `features/utf8` | ok (1 passed) |
 | `features/varnesting` | ok (2 passed) |
 | `features/vpath` | ok (5 passed) |
 | `features/vpathgpath` | ok (1 passed) |
-| `features/vpathplus` | FAILED (3/4 passed) |
+| `features/vpathplus` | ok (4 passed) |
 | `functions/abspath` | ok (1 passed) |
 | `functions/addprefix` | ok (1 passed) |
 | `functions/addsuffix` | ok (2 passed) |
@@ -109,7 +109,7 @@ Unit test suites:
 | `misc/bs-nl` | ok (28 passed) |
 | `misc/close_stdout` | N/A |
 | `misc/failure` | ok (9 passed) |
-| `misc/fopen-fail` | FAILED (0/1 passed) |
+| `misc/fopen-fail` | ok (1 passed) |
 | `misc/general1` | ok (1 passed) |
 | `misc/general2` | ok (1 passed) |
 | `misc/general3` | ok (14 passed) |
@@ -132,9 +132,9 @@ Unit test suites:
 | `options/eval` | ok (5 passed) |
 | `options/general` | ok (2 passed) |
 | `options/print-directory` | ok (12 passed) |
-| `options/print-targets` | FAILED (0/1 passed) |
+| `options/print-targets` | ok (1 passed) |
 | `options/shuffle` | ok (12 passed) |
-| `options/symlinks` | FAILED (9/10 passed) |
+| `options/symlinks` | ok (10 passed) |
 | `options/warn` | ok (37 passed) |
 | `targets/DEFAULT` | ok (1 passed) |
 | `targets/DELETE_ON_ERROR` | ok (2 passed) |
@@ -145,9 +145,9 @@ Unit test suites:
 | `targets/ONESHELL` | ok (11 passed) |
 | `targets/PHONY` | ok (1 passed) |
 | `targets/POSIX` | ok (12 passed) |
-| `targets/SECONDARY` | FAILED (11/12 passed) |
+| `targets/SECONDARY` | ok (12 passed) |
 | `targets/SILENT` | ok (3 passed) |
-| `targets/WAIT` | FAILED (22/36 passed) |
+| `targets/WAIT` | ok (36 passed) |
 | `targets/clean` | ok (2 passed) |
 | `variables/CURDIR` | ok (1 passed) |
 | `variables/DEFAULT_GOAL` | ok (5 passed) |
