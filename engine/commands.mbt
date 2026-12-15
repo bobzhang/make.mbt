@@ -400,6 +400,44 @@ pub async fn delete_file_targets(file : File) -> Unit {
 }
 
 ///|
+/// C: execute_file_commands() in commands.c
+/// Prepare automatic variables and launch recipe execution for FILE.
+pub async fn execute_file_commands(file : File) -> Unit {
+  let cmds = match file.cmds {
+    Some(c) => c
+    None => {
+      set_command_state(file, CsRunning)
+      file.update_status = UsSuccess
+      notice_finished_file(file)
+      return
+    }
+  }
+  let raw = cmds.commands
+  let rlen = raw.length()
+  let mut has_cmd = false
+  for i = 0; i < rlen; i = i + 1 {
+    let ch = raw[i].to_int()
+    if !is_space(ch) &&
+      ch != '-'.to_int() &&
+      ch != '@'.to_int() &&
+      ch != '+'.to_int() {
+      has_cmd = true
+      break
+    }
+  }
+  if !has_cmd {
+    set_command_state(file, CsRunning)
+    file.update_status = UsSuccess
+    notice_finished_file(file)
+    return
+  }
+
+  initialize_file_variables(file.vars, false)
+  set_file_variables(file, file.stem)
+  new_job(file)
+}
+
+///|
 /// C: fatal_error_signal() in commands.c
 pub async fn fatal_error_signal(sig : Int32) -> Unit {
   handling_fatal_signal.val = true

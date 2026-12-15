@@ -353,6 +353,89 @@ pub async fn os_run_process_collect(
 }
 
 ///|
+/// Run a child process inheriting stdin/stdout/stderr (or capturing into test buffers).
+/// Returns exit_code (negative -sig if killed by signal).
+pub async fn os_run_process_inherit(
+  prog : String,
+  args : Array[String],
+  env : Map[String, String],
+  cwd? : String,
+) -> Int32 {
+  let workdir = match cwd {
+    Some(d) => os_resolve_path(d)
+    None => os_get_cwd()
+  }
+  let capture_out = stdout_capture.val is Some(_)
+  let capture_err = stderr_capture.val is Some(_)
+  let stdout_mode : @process.ProcessOutput = if capture_out {
+    Collect
+  } else {
+    Inherit
+  }
+  let stderr_mode : @process.ProcessOutput = if capture_err {
+    Collect
+  } else {
+    Inherit
+  }
+  let res = @process.run(
+    prog,
+    args[:],
+    extra_env=env,
+    inherit_env=false,
+    stdin=Inherit,
+    stdout=stdout_mode,
+    stderr=stderr_mode,
+    cwd=workdir,
+    accepted_exit_code=fn(_) { true },
+  )
+  if capture_out {
+    match stdout_capture.val {
+      Some(sb) => {
+        let out_txt = res.stdout_text() catch { _ => "" }
+        sb.write_string(out_txt)
+      }
+      None => ()
+    }
+  }
+  if capture_err {
+    match stderr_capture.val {
+      Some(sb) => {
+        let err_txt = res.stderr_text() catch { _ => "" }
+        sb.write_string(err_txt)
+      }
+      None => ()
+    }
+  }
+  res.exit_code
+}
+
+///|
+/// Read all bytes from stdin and decode to string (for `-f -`).
+pub async fn os_read_stdin_bytes() -> Bytes {
+  @stdio.stdin.read_all()
+}
+
+///|
+/// Touch a file on disk: create if absent, or update mtime by rewriting 1 byte.
+pub async fn os_touch_file(path : String) -> Unit {
+  let resolved = os_resolve_path(path)
+  let f = @xfs.open(resolved, mode=ReadWrite, create_mode=OpenOrCreate)
+  let sz = {
+    errdefer f.close()
+    f.size()
+  }
+  if sz > 0L {
+    defer f.close()
+    let b = f.read_exactly(1)
+    f.write_at(b[:], position=0L)
+  } else {
+    f.close()
+    @afs.write_text(resolved, " ", create_mode=CreateOrTruncate)
+    os_open_write_empty(resolved, append=false)
+  }
+}
+
+///|
 /// Reset OS module state (for unit tests).
 pub fn reset_os_globals() -> Unit {
   logical_cwd.val = ""

@@ -1,0 +1,919 @@
+// Recipe execution and serial job management (port of job.c / job.h).
+
+///|
+/// Number of recipe commands started so far (commands_started in job.c).
+pub let commands_started : Ref[UInt32] = { val: 0U, }
+
+///|
+/// Number of job slots (-j); WP3 executes serially regardless of value.
+pub let job_slots : Ref[UInt32] = { val: 1U, }
+
+///|
+/// Reset job module globals.
+pub fn reset_job_globals() -> Unit {
+  commands_started.val = 0U
+  job_slots.val = 1U
+}
+
+///|
+/// C: struct child in job.h (simplified for serial execution in WP3).
+priv struct Child {
+  file : File
+  mut environment : Map[String, String]?
+  command_lines : Array[String]
+  mut command_line : Int32
+  mut command_ptr : String?
+  mut noerror : Bool
+  mut recursive : Bool
+  dontcare : Bool
+}
+
+///|
+/// Unix shell metacharacters (sh_chars in job.c).
+fn is_job_sh_char(c : Int32) -> Bool {
+  match c {
+    0x23
+     // '#'
+    | 0x3b
+     // ';'
+    | 0x22
+     // '"'
+    | 0x2a
+     // '*'
+    | 0x3f
+     // '?'
+    | 0x5b
+     // '['
+    | 0x5d
+     // ']'
+    | 0x26
+     // '&'
+    | 0x7c
+     // '|'
+    | 0x3c
+     // '<'
+    | 0x3e
+     // '>'
+    | 0x28
+     // '('
+    | 0x29
+     // ')'
+    | 0x7b
+     // '{'
+    | 0x7d
+     // '}'
+    | 0x24
+     // '$'
+    | 0x60
+     // '`'
+    | 0x5e
+     // '^'
+    | 0x7e
+     // '~'
+    | 0x21 => true // '!'
+    _ => false
+  }
+}
+
+///|
+/// Unix shell builtins (sh_cmds in job.c).
+fn is_job_sh_cmd(word : String) -> Bool {
+  match word {
+    "."
+    | ":"
+    | "alias"
+    | "bg"
+    | "break"
+    | "case"
+    | "cd"
+    | "command"
+    | "continue"
+    | "eval"
+    | "exec"
+    | "exit"
+    | "export"
+    | "fc"
+    | "fg"
+    | "for"
+    | "getopts"
+    | "hash"
+    | "if"
+    | "jobs"
+    | "login"
+    | "logout"
+    | "read"
+    | "readonly"
+    | "return"
+    | "set"
+    | "shift"
+    | "test"
+    | "times"
+    | "trap"
+    | "type"
+    | "ulimit"
+    | "umask"
+    | "unalias"
+    | "unset"
+    | "wait"
+    | "while" => true
+    _ => false
+  }
+}
+
+///|
+/// C: is_bourne_compatible_shell() in job.c
+pub fn is_bourne_compatible_shell(path : String) -> Bool {
+  let len = path.length()
+  let mut start = len
+  while start > 0 && !is_dirsep(path[start - 1].to_int()) {
+    start -= 1
+  }
+  let base = str_slice(path, start, len)
+  match base {
+    "sh" | "bash" | "dash" | "ksh" | "rksh" | "zsh" | "ash" => true
+    _ => false
+  }
+}
+
+///|
+/// C: child_error() in job.c
+async fn child_error(
+  child : Child,
+  exit_code : Int32,
+  exit_sig : Int32,
+  coredump : Bool,
+  ignored : Bool,
+) -> Unit {
+  if ignored && run_silent.val {
+    return
+  }
+  let pre = if ignored { "" } else { "*** " }
+  let post = if ignored { " (ignored)" } else { "" }
+  let dump = if exit_sig != 0 && coredump { " (core dumped)" } else { "" }
+
+  let f = child.file
+  let nm = match f.cmds {
+    Some(c) =>
+      match c.fileinfo.filenm {
+        None => "<builtin>"
+        Some(fnm) => "\{fnm}:\{c.fileinfo.lineno + c.fileinfo.offset}"
+      }
+    None => "<builtin>"
+  }
+
+  let smode = match shuffle_get_mode() {
+    Some(m) => " shuffle=\{m}"
+    None => ""
+  }
+
+  show_goal_error()
+
+  if exit_sig == 0 {
+    error(None, "\{pre}[\{nm}: \{f.name}] Error \{exit_code}\{post}\{smode}")
+  } else {
+    let s = strsignal_name(exit_sig)
+    error(None, "\{pre}[\{nm}: \{f.name}] \{s}\{dump}\{post}\{smode}")
+  }
+}
+
+///|
+/// Strip interior [@+-] prefix chars from each logical line in .ONESHELL mode
+/// when using a Bourne-compatible shell (job.c lines 3249-3280).
+fn strip_oneshell_prefixes(line : String) -> String {
+  let sb = StringBuilder(capacity=line.length())
+  let len = line.length()
+  let mut i = 0
+  while i < len {
+    // Skip leading blanks and [@+-] on each logical line (not newlines).
+    while i < len {
+      let c = line[i].to_int()
+      if is_blank(c) ||
+        c == '-'.to_int() ||
+        c == '@'.to_int() ||
+        c == '+'.to_int() {
+        i += 1
+      } else {
+        break
+      }
+    }
+    let mut esc = false
+    while i < len {
+      let ch = line[i]
+      sb.write_char(ch.to_int().unsafe_to_char())
+      i += 1
+      if ch == '\\' {
+        esc = !esc
+      } else {
+        if ch == '\n' && !esc {
+          break
+        }
+        esc = false
+      }
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// C: construct_command_argv_internal() in job.c (POSIX/Unix path).
+/// Returns (Some(argv), rest_idx) or (None, rest_idx) if the line is empty.
+/// When `has_restp` is true and a newline terminates the line, `rest_idx` is
+/// the index of that `\n` in `line` (relative to `line`, before any leading blank skip).
+pub fn construct_command_argv_internal(
+  line : String,
+  has_restp : Bool,
+  shell_in : String?,
+  shellflags_in : String?,
+  ifs_in : String?,
+  cmd_flags : Int32,
+) -> (Array[String]?, Int32?) {
+  let len = line.length()
+  let mut start = 0
+  while start < len && is_blank(line[start].to_int()) {
+    start += 1
+  }
+  if start >= len {
+    return (None, None)
+  }
+
+  let shell = match shell_in {
+    Some(s) => s
+    None => default_shell.val
+  }
+
+  let mut use_slow = false
+  if shell_in is Some(_) && shell != default_shell.val {
+    use_slow = true
+  }
+  if !use_slow {
+    match ifs_in {
+      Some(ifs) =>
+        for j = 0; j < ifs.length(); j = j + 1 {
+          let c = ifs[j]
+          if c != ' ' && c != '\t' && c != '\n' {
+            use_slow = true
+            break
+          }
+        }
+      None => ()
+    }
+  }
+  if !use_slow {
+    match shellflags_in {
+      Some(sf) => if sf != "-c" && sf != "-ec" { use_slow = true }
+      None => ()
+    }
+  }
+
+  // Fast path: try to tokenize directly without invoking /bin/sh.
+  if !use_slow {
+    let args : Array[String] = []
+    let mut cur = StringBuilder()
+    let mut instring : Int32 = 0
+    let mut word_has_equals = false
+    let mut seen_nonequals = false
+    let mut last_argument_was_empty = false
+    let mut rest_idx : Int32? = None
+    let mut p = start
+
+    while p < len {
+      let c = line[p].to_int()
+      if instring != 0 {
+        if c == instring {
+          instring = 0
+          if cur.is_empty() {
+            last_argument_was_empty = true
+          }
+        } else if c == '\\'.to_int() && p + 1 < len && line[p + 1] == '\n' {
+          if instring == '"'.to_int() {
+            p += 1
+          } else {
+            cur.write_char('\\')
+            cur.write_char('\n')
+            p += 1
+          }
+        } else if c == '\n'.to_int() && has_restp {
+          rest_idx = Some(p)
+          break
+        } else if instring == '"'.to_int() &&
+          (c == '\\'.to_int() || c == '$'.to_int() || c == '`'.to_int()) {
+          use_slow = true
+          break
+        } else {
+          cur.write_char(c.unsafe_to_char())
+        }
+      } else if is_job_sh_char(c) {
+        use_slow = true
+        break
+      } else if one_shell.val && c == '\n'.to_int() {
+        use_slow = true
+        break
+      } else if c == '='.to_int() {
+        if !seen_nonequals {
+          use_slow = true
+          break
+        }
+        word_has_equals = true
+        cur.write_char('=')
+      } else if c == '\\'.to_int() {
+        if p + 1 < len && line[p + 1] == '\n' {
+          p += 1
+          if cur.is_empty() {
+            while p + 1 < len && is_blank(line[p + 1].to_int()) {
+              p += 1
+            }
+          }
+        } else if p + 1 < len {
+          p += 1
+          cur.write_char(line[p].to_int().unsafe_to_char())
+        }
+      } else if c == '\''.to_int() || c == '"'.to_int() {
+        instring = c
+      } else if c == '\n'.to_int() {
+        if has_restp {
+          rest_idx = Some(p)
+          break
+        } else {
+          cur.write_char('\n')
+        }
+      } else if c == ' '.to_int() || c == '\t'.to_int() {
+        args.push(cur.to_string())
+        cur = StringBuilder()
+        last_argument_was_empty = false
+        seen_nonequals = seen_nonequals || !word_has_equals
+        if word_has_equals && !seen_nonequals {
+          use_slow = true
+          break
+        }
+        word_has_equals = false
+        if args.length() == 1 && is_job_sh_cmd(args[0]) {
+          use_slow = true
+          break
+        }
+        while p + 1 < len && is_blank(line[p + 1].to_int()) {
+          p += 1
+        }
+      } else {
+        cur.write_char(c.unsafe_to_char())
+      }
+      p += 1
+    }
+
+    if !use_slow {
+      if instring != 0 {
+        use_slow = true
+      } else {
+        if !cur.is_empty() || last_argument_was_empty {
+          args.push(cur.to_string())
+        }
+        if args.length() == 1 && is_job_sh_cmd(args[0]) {
+          use_slow = true
+        } else if args.length() == 0 {
+          return (None, rest_idx)
+        } else {
+          return (Some(args), rest_idx)
+        }
+      }
+    }
+  }
+
+  // Slow path: invoke $(SHELL) $(.SHELLFLAGS) <line>
+  let line_from_start = str_slice(line, start, len)
+  if one_shell.val {
+    let body = if is_bourne_compatible_shell(shell) {
+      strip_oneshell_prefixes(line_from_start)
+    } else {
+      line_from_start
+    }
+    let argv : Array[String] = [shell]
+    match shellflags_in {
+      None => argv.push("")
+      Some(sf) => {
+        let (sf_argv, _) = construct_command_argv_internal(
+          sf,
+          false,
+          None,
+          None,
+          None,
+          cmd_flags,
+        )
+        match sf_argv {
+          Some(arr) =>
+            for a in arr {
+              argv.push(a)
+            }
+          None => ()
+        }
+      }
+    }
+    argv.push(body)
+    return (Some(argv), None)
+  }
+
+  // Construct "$(SHELL) $(.SHELLFLAGS) <escaped_line>" and recursively parse.
+  let sb = StringBuilder(
+    capacity=shell.length() * 2 + line_from_start.length() * 2 + 16,
+  )
+  for j = 0; j < shell.length(); j = j + 1 {
+    let ch = shell[j].to_int()
+    if is_job_sh_char(ch) {
+      sb.write_char('\\')
+    }
+    sb.write_char(ch.unsafe_to_char())
+  }
+  sb.write_char(' ')
+  match shellflags_in {
+    Some(sf) => {
+      sb.write_string(sf)
+      sb.write_char(' ')
+    }
+    None => ()
+  }
+  let mut rest_idx : Int32? = None
+  let mut wrote_any = false
+  let mut p = start
+  while p < len {
+    let c = line[p].to_int()
+    if has_restp && c == '\n'.to_int() {
+      rest_idx = Some(p)
+      break
+    } else if c == '\\'.to_int() && p + 1 < len && line[p + 1] == '\n' {
+      sb.write_string("\\\\\n")
+      wrote_any = true
+      p += 2
+      continue
+    }
+    if c == '\\'.to_int() ||
+      c == '\''.to_int() ||
+      c == '"'.to_int() ||
+      is_space(c) ||
+      is_job_sh_char(c) {
+      sb.write_char('\\')
+    }
+    sb.write_char(c.unsafe_to_char())
+    wrote_any = true
+    p += 1
+  }
+  if !wrote_any {
+    return (None, rest_idx)
+  }
+  let (res_argv, _) = construct_command_argv_internal(
+    sb.to_string(),
+    false,
+    None,
+    None,
+    None,
+    cmd_flags,
+  )
+  (res_argv, rest_idx)
+}
+
+///|
+/// C: construct_command_argv() in job.c
+pub async fn construct_command_argv(
+  line : String,
+  has_restp : Bool,
+  file : File?,
+  cmd_flags : Int32,
+) -> (Array[String]?, Int32?) {
+  let tv = match file {
+    Some(f) => Some(f.vars)
+    None => None
+  }
+  let save_warn = warn_get(WtUndefinedVar)
+  warn_set(WtUndefinedVar, WIgnore)
+  let shell = allocated_expand_variable_for_file("SHELL", tv)
+  let shellflags : String = match lookup_variable_for_file(".SHELLFLAGS", tv) {
+    None => ""
+    Some(v) =>
+      if v.origin != ODefault {
+        expand_string_for_file(v.value, tv)
+      } else if posix_pedantic.val &&
+        !ignore_errors_flag.val &&
+        (cmd_flags & COMMANDS_NOERROR) == 0 {
+        "-ec"
+      } else {
+        "-c"
+      }
+  }
+  let ifs = allocated_expand_variable_for_file("IFS", tv)
+  warn_set(WtUndefinedVar, save_warn)
+
+  construct_command_argv_internal(
+    line,
+    has_restp,
+    Some(shell),
+    Some(shellflags),
+    Some(ifs),
+    cmd_flags,
+  )
+}
+
+///|
+/// Collapse backslash-newline combinations inside variable/function references
+/// before expanding a command line (job.c lines 1690-1782).
+fn collapse_varref_bsnl(raw : String) -> String {
+  if str_index_char(raw, 0, '$'.to_int()) < 0 {
+    return raw
+  }
+  let len = raw.length()
+  let out : Array[UInt16] = Array(capacity=len)
+  let mut i = 0
+  while i < len {
+    let ref_pos = str_index_char(raw, i, '$'.to_int())
+    if ref_pos < 0 {
+      while i < len {
+        out.push(raw[i])
+        i += 1
+      }
+      break
+    }
+    while i <= ref_pos {
+      out.push(raw[i])
+      i += 1
+    }
+    if i < len && (raw[i] == '(' || raw[i] == '{') {
+      let openp = raw[i]
+      let closep : UInt16 = if openp == '(' {
+        ')'.to_int().to_uint16()
+      } else {
+        '}'.to_int().to_uint16()
+      }
+      out.push(openp)
+      i += 1
+      let outref = out.length()
+      let mut count = 0
+      while i < len {
+        if raw[i] == '\\' && i + 1 < len && raw[i + 1] == '\n' {
+          let mut quoted = false
+          let mut p = i - 1
+          while p > ref_pos && raw[p] == '\\' {
+            quoted = !quoted
+            p -= 1
+          }
+          if quoted {
+            out.push(raw[i])
+            i += 1
+          } else {
+            i += 2
+            while i < len && is_blank(raw[i].to_int()) {
+              i += 1
+            }
+            while out.length() > outref &&
+                  is_blank(out[out.length() - 1].to_int()) {
+              let _ = out.pop()
+            }
+            out.push(' '.to_int().to_uint16())
+          }
+          continue
+        }
+        if raw[i] == closep {
+          count -= 1
+          if count < 0 {
+            break
+          }
+        } else if raw[i] == openp {
+          count += 1
+        }
+        out.push(raw[i])
+        i += 1
+      }
+    }
+  }
+  let sb = StringBuilder(capacity=out.length())
+  for ch in out {
+    sb.write_char(ch.to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+/// Remove recipe prefix immediately following `\n` (POSIX backslash-newline rule, job.c:1203).
+fn strip_recipe_prefix_after_nl(s : String, prefix : Int32) -> String {
+  let len = s.length()
+  let sb = StringBuilder(capacity=len)
+  let mut i = 0
+  while i < len {
+    let ch = s[i]
+    sb.write_char(ch.to_int().unsafe_to_char())
+    if ch == '\n' && i + 1 < len && s[i + 1].to_int() == prefix {
+      i += 1
+    }
+    i += 1
+  }
+  sb.to_string()
+}
+
+///|
+/// C: job_next_command() in job.c
+fn job_next_command(child : Child) -> Bool {
+  let cmds = child.file.cmds.unwrap()
+  while true {
+    match child.command_ptr {
+      Some(s) => if s.length() > 0 { break }
+      None => ()
+    }
+    if child.command_line == cmds.ncommand_lines {
+      child.command_ptr = None
+      cmds.fileinfo.offset = 0UL
+      return false
+    }
+    child.command_ptr = Some(child.command_lines[child.command_line])
+    child.command_line += 1
+  }
+  cmds.fileinfo.offset = (child.command_line - 1).to_uint64()
+  true
+}
+
+///|
+fn delete_on_error_enabled() -> Bool {
+  match lookup_file(".DELETE_ON_ERROR") {
+    Some(f) => f.is_target
+    None => false
+  }
+}
+
+///|
+/// Execute a single argv synchronously via os_run_process_inherit.
+/// Returns (exit_code, exit_sig).
+async fn run_argv_sync(
+  argv : Array[String],
+  env : Map[String, String],
+) -> (Int32, Int32) {
+  let prog = argv[0]
+  let args : Array[String] = Array(capacity=argv.length() - 1)
+  for i = 1; i < argv.length(); i = i + 1 {
+    args.push(argv[i])
+  }
+  let code = os_run_process_inherit(prog, args, env) catch {
+    err => {
+      let emsg = os_error_message(err)
+      // POSIX execvp fallback: on ENOEXEC ("Exec format error"), run via /bin/sh.
+      if emsg == "Exec format error" {
+        let sh_code = os_run_process_inherit(default_shell.val, argv, env) catch {
+          err2 => {
+            error(None, "\{prog}: \{os_error_message(err2)}")
+            return (127, 0)
+          }
+        }
+        command_count.val += 1UL
+        if sh_code < 0 {
+          return (0, -sh_code)
+        } else {
+          return (sh_code, 0)
+        }
+      }
+      error(None, "\{prog}: \{emsg}")
+      return (127, 0)
+    }
+  }
+  command_count.val += 1UL
+  if code < 0 {
+    (0, -code)
+  } else {
+    (code, 0)
+  }
+}
+
+///|
+/// C: new_job() in job.c (serial execution).
+pub async fn new_job(file : File) -> Unit {
+  let cmds = match file.cmds {
+    Some(c) => c
+    None => return
+  }
+  chop_commands(Some(cmds))
+
+  let raw_lines = cmds.command_lines.unwrap()
+  let nlines = cmds.ncommand_lines
+  let expanded_lines : Array[String] = Array(capacity=nlines)
+
+  for i = 0; i < nlines; i = i + 1 {
+    let collapsed = collapse_varref_bsnl(raw_lines[i])
+    cmds.fileinfo.offset = i.to_uint64()
+    expanded_lines.push(expand_string_for_file(collapsed, Some(file.vars)))
+  }
+  cmds.fileinfo.offset = 0UL
+
+  let child : Child = {
+    file,
+    environment: None,
+    command_lines: expanded_lines,
+    command_line: 0,
+    command_ptr: None,
+    noerror: false,
+    recursive: false,
+    dontcare: file.dontcare,
+  }
+
+  // Trace the build (--trace / --debug=why).
+  if isdb(DB_WHY) {
+    let nm = match cmds.fileinfo.filenm {
+      None => "<builtin>"
+      Some(fnm) => "\{fnm}:\{cmds.fileinfo.lineno}"
+    }
+    let tp = match file.also_make {
+      None => file.name
+      Some(am) => {
+        let sb = StringBuilder()
+        sb.write_string(file.name)
+        let mut dp : Dep? = Some(am)
+        while dp is Some(d) {
+          sb.write_string("', '")
+          sb.write_string(dep_name(d))
+          dp = d.next
+        }
+        sb.to_string()
+      }
+    }
+    if file.phony {
+      message(false, "\{nm}: update target '\{tp}' due to: target is .PHONY")
+    } else if file.last_mtime == NONEXISTENT_MTIME {
+      message(
+        false,
+        "\{nm}: update target '\{tp}' due to: target does not exist",
+      )
+    } else {
+      let newer = allocated_expand_variable_for_file("?", Some(file.vars))
+      if newer.length() > 0 {
+        message(false, "\{nm}: update target '\{tp}' due to: \{newer}")
+      } else {
+        let sb = StringBuilder()
+        let mut d = file.deps
+        while d is Some(dep) {
+          match dep.file {
+            Some(df) =>
+              if df.last_mtime == NONEXISTENT_MTIME {
+                if !sb.is_empty() {
+                  sb.write_char(' ')
+                }
+                sb.write_string(df.name)
+              }
+            None => ()
+          }
+          d = dep.next
+        }
+        if sb.is_empty() {
+          message(false, "\{nm}: update target '\{tp}' due to: unknown reasons")
+        } else {
+          message(
+            false,
+            "\{nm}: update target '\{tp}' due to: \{sb.to_string()}",
+          )
+        }
+      }
+    }
+  }
+
+  let lines_flags = cmds.lines_flags.unwrap()
+
+  // Execute each command line serially.
+  while job_next_command(child) {
+    let line_idx = child.command_line - 1
+    let raw_cmd = child.command_ptr.unwrap()
+    let mut flags = file.command_flags | lines_flags[line_idx]
+    child.noerror = (flags & COMMANDS_NOERROR) != 0
+
+    let mut p = 0
+    let rlen = raw_cmd.length()
+    while p < rlen {
+      let c = raw_cmd[p].to_int()
+      if c == '@'.to_int() {
+        flags = flags | COMMANDS_SILENT
+      } else if c == '+'.to_int() {
+        flags = flags | COMMANDS_RECURSE
+      } else if c == '-'.to_int() {
+        child.noerror = true
+      } else if !is_blank(c) {
+        break
+      }
+      p += 1
+    }
+
+    child.recursive = (flags & COMMANDS_RECURSE) != 0
+    lines_flags[line_idx] = lines_flags[line_idx] | (flags & COMMANDS_RECURSE)
+
+    let cleaned = strip_recipe_prefix_after_nl(
+      str_slice(raw_cmd, p, rlen),
+      cmds.recipe_prefix,
+    )
+
+    let (argv_opt, rest_idx) = construct_command_argv(
+      cleaned,
+      true,
+      Some(file),
+      lines_flags[line_idx] | file.command_flags,
+    )
+
+    let line_to_print : String = match rest_idx {
+      None => {
+        child.command_ptr = None
+        cleaned
+      }
+      Some(end_idx) => {
+        child.command_ptr = Some(
+          str_slice(cleaned, end_idx + 1, cleaned.length()),
+        )
+        str_slice(cleaned, 0, end_idx)
+      }
+    }
+
+    // -q mode: if there is a non-recursive command to execute, report UsQuestion.
+    if argv_opt is Some(_) &&
+      question_flag.val &&
+      (flags & COMMANDS_RECURSE) == 0 {
+      file.update_status = UsQuestion
+      notice_finished_file(file)
+      return
+    }
+
+    // -t mode: skip non-recursive commands.
+    let argv = if touch_flag.val && (flags & COMMANDS_RECURSE) == 0 {
+      None
+    } else {
+      argv_opt
+    }
+
+    let argv_arr = match argv {
+      None => continue
+      Some(a) => a
+    }
+
+    // Echo command line if appropriate.
+    if just_print_flag.val ||
+      isdb(DB_PRINT) ||
+      ((flags & COMMANDS_SILENT) == 0 && !run_silent.val) {
+      message(false, line_to_print)
+    }
+
+    commands_started.val += 1U
+
+    // Optimize empty `:` command.
+    if argv_arr.length() == 3 &&
+      is_bourne_compatible_shell(argv_arr[0]) &&
+      (argv_arr[1] == "-c" || argv_arr[1] == "-ec") &&
+      argv_arr[2] == ":" {
+      continue
+    }
+
+    // -n mode: skip non-recursive commands after echoing.
+    if just_print_flag.val && (flags & COMMANDS_RECURSE) == 0 {
+      continue
+    }
+
+    output_start()
+
+    let env = match child.environment {
+      Some(e) => e
+      None => {
+        let e = target_environment(Some(file.vars), cmds.any_recurse)
+        child.environment = Some(e)
+        e
+      }
+    }
+
+    set_command_state(file, CsRunning)
+    let (exit_code, exit_sig) = run_argv_sync(argv_arr, env)
+
+    let child_failed : Int32 = if exit_sig == 0 && exit_code == 0 {
+      MAKE_SUCCESS
+    } else if exit_sig == 0 &&
+      exit_code == 1 &&
+      question_flag.val &&
+      child.recursive {
+      MAKE_TROUBLE
+    } else {
+      MAKE_FAILURE
+    }
+
+    if child_failed != 0 && !child.noerror && !ignore_errors_flag.val {
+      if !child.dontcare && child_failed == MAKE_FAILURE {
+        child_error(child, exit_code, exit_sig, false, false)
+      }
+      file.update_status = if child_failed == MAKE_FAILURE {
+        UsFailed
+      } else {
+        UsQuestion
+      }
+      if exit_sig != 0 || delete_on_error_enabled() {
+        delete_file_targets(file)
+      }
+      if !handling_fatal_signal.val {
+        notice_finished_file(file)
+      }
+      if !child.dontcare && !keep_going_flag.val && !handling_fatal_signal.val {
+        die(child_failed)
+      }
+      return
+    } else if child_failed != 0 {
+      child_error(child, exit_code, exit_sig, false, true)
+    }
+  }
+
+  // All commands finished without unignored error.
+  set_command_state(file, CsRunning)
+  file.update_status = UsSuccess
+  if !handling_fatal_signal.val {
+    notice_finished_file(file)
+  }
+}

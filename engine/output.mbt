@@ -23,6 +23,66 @@ pub const OUTPUT_SYNC_TARGET : Int32 = 2
 pub const OUTPUT_SYNC_RECURSE : Int32 = 3
 
 ///|
+/// Debug level bit flags (debug.h).
+pub const DB_NONE : Int32 = 0x000
+
+///|
+pub const DB_BASIC : Int32 = 0x001
+
+///|
+pub const DB_VERBOSE : Int32 = 0x002
+
+///|
+pub const DB_JOBS : Int32 = 0x004
+
+///|
+pub const DB_IMPLICIT : Int32 = 0x008
+
+///|
+pub const DB_PRINT : Int32 = 0x010
+
+///|
+pub const DB_WHY : Int32 = 0x020
+
+///|
+pub const DB_MAKEFILES : Int32 = 0x100
+
+///|
+pub const DB_ALL : Int32 = 0xfff
+
+///|
+pub let db_level : Ref[Int32] = { val: DB_NONE, }
+
+///|
+pub fn isdb(l : Int32) -> Bool {
+  (l & db_level.val) != 0
+}
+
+///|
+pub async fn db_print(l : Int32, msg : String) -> Unit {
+  if (l & db_level.val) != 0 {
+    os_write_stdout(msg)
+  }
+}
+
+///|
+pub async fn dbs_print(l : Int32, depth : UInt32, msg : String) -> Unit {
+  if (l & db_level.val) != 0 {
+    if depth > 0U {
+      let sb = StringBuilder(capacity=depth.reinterpret_as_int() + msg.length())
+      let n = depth.reinterpret_as_int()
+      for i = 0; i < n; i = i + 1 {
+        sb.write_char(' ')
+      }
+      sb.write_string(msg)
+      os_write_stdout(sb.to_string())
+    } else {
+      os_write_stdout(msg)
+    }
+  }
+}
+
+///|
 /// Exception raised by fatal() / die() so unit tests can catch exits cleanly
 /// while run_main() converts it into os_exit(code).
 pub suberror MakeExit {
@@ -34,7 +94,7 @@ pub suberror MakeExit {
 pub(all) struct Floc {
   filenm : String?
   mut lineno : UInt64
-  offset : UInt64
+  mut offset : UInt64
 }
 
 ///|
@@ -343,4 +403,5 @@ pub fn reset_output_globals() -> Unit {
   command_count.val = 1UL
   cmd_prefix.val = '\t'.to_int()
   default_shell.val = "/bin/sh"
+  db_level.val = DB_NONE
 }

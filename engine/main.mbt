@@ -30,6 +30,9 @@ pub async fn reset_globals() -> Unit {
   reset_rule_globals()
   reset_vpath_globals()
   reset_read_globals()
+  reset_shuffle_globals()
+  reset_job_globals()
+  reset_remake_globals()
   default_file.val = Some(enter_file(".DEFAULT"))
   suffix_file.val = Some(enter_file(".SUFFIXES"))
   default_goal_var.val = Some(
