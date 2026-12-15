@@ -416,23 +416,73 @@ pub fn try_expand_argument_sync(
 }
 
 ///|
+/// Deferred cleanup entries for tail-call iterations inside `try_expand_string_sync`.
+priv enum SyncCleanup {
+  CleanupVar(Variable, Bool, Int32, Ref[Floc?], Bool)
+  CleanupCall(Variable, Int32, Int32)
+}
+
+///|
+/// Result of `try_handle_function_sync_tail`.
+priv enum SyncFuncResult {
+  NotFunc
+  NeedAsync
+  Done(Int32)
+  TailStr(String)
+  TailVar(Variable)
+}
+
+///|
+fn unwind_sync_cleanups(cleanups : Array[SyncCleanup], ok : Bool) -> Unit {
+  let mut idx = cleanups.length() - 1
+  while idx >= 0 {
+    match cleanups[idx] {
+      CleanupVar(v, was_expanding, saved_exp_count, saved_varp, set_reading) => {
+        if ok {
+          v.expanding = false
+        } else {
+          v.expanding = was_expanding
+          v.exp_count = saved_exp_count
+        }
+        if set_reading {
+          reading_file.val = None
+        }
+        expanding_var.val = saved_varp
+      }
+      CleanupCall(v, saved_exp_count, saved_max) => {
+        call_max_args.val = saved_max
+        if ok {
+          v.exp_count = 0
+        } else {
+          v.exp_count = saved_exp_count
+        }
+        pop_variable_scope()
+      }
+    }
+    idx -= 1
+  }
+}
+
+///|
 /// Synchronous fast path for `expand_string_into`.
 /// Handles all pure variable references, substitution refs, and pure built-in functions
 /// (including `$(if)`, `$(or)`, `$(and)`, `$(call)`, `$(foreach)`, `$(let)`, `$(wordlist)`, etc.)
-/// without creating async coroutine frames. Returns `false` (leaving global state untouched)
-/// if any async function, warning, or fatal error is encountered so the caller can fall back
-/// cleanly to the async path.
-pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
-  let len = s.length()
-  if len == 0 {
-    return true
-  }
+/// without creating async coroutine frames. Uses an iterative tail-call loop with an
+/// explicit `SyncCleanup` stack so tail-recursive `$(if)`/`$(call)`/`$(var)` chains
+/// (including `EXP_COUNT_MAX` 32,767 exhaustion and `deep_call.sh`) run in O(1) call stack.
+/// Returns `false` (leaving global state untouched) if any async function, warning, or
+/// fatal error is encountered so the caller can fall back cleanly to the async path.
+pub fn try_expand_string_sync(out : StringBuilder, s_in : String) -> Bool {
+  let cleanups : Array[SyncCleanup] = []
+  let mut s = s_in
+  let mut len = s.length()
   let mut p = 0
+  let mut ok = true
   while p < len {
     let p1 = str_index_char(s, p, '$'.to_int())
     if p1 < 0 {
       out.write_substring(s, p, len - p)
-      return true
+      break
     }
     if p1 > p {
       out.write_substring(s, p, p1 - p)
@@ -440,7 +490,7 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
     p = p1 + 1
     if p >= len {
       out.write_char('$')
-      return true
+      break
     }
     let ch = s[p].to_int()
     if ch == '$'.to_int() {
@@ -453,18 +503,99 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
       } else {
         '}'.to_int()
       }
-      let fn_res = try_handle_function_sync(out, s, p)
-      if fn_res >= 0 {
-        p = fn_res + 1
-        continue
-      }
-      if fn_res == -2 {
-        return false
+      match try_handle_function_sync_tail(out, s, p, cleanups) {
+        Done(fn_end) => {
+          p = fn_end + 1
+          continue
+        }
+        NeedAsync => {
+          ok = false
+          break
+        }
+        TailStr(next_s) => {
+          s = next_s
+          len = s.length()
+          p = 0
+          continue
+        }
+        TailVar(v) => {
+          if v.value.length() == 0 && !v.append {
+            break
+          }
+          if !v.recursive {
+            out.write_string(v.value)
+            break
+          }
+          if v.expanding && env_recursion.val > 0UL {
+            if isdb(DB_VERBOSE) {
+              ok = false
+              break
+            }
+            match os_get_env_var(v.name) {
+              Some(ev) => out.write_string(ev)
+              None => ()
+            }
+            break
+          }
+          if v.append {
+            ok = false
+            break
+          }
+          if v.expanding && v.exp_count == 0 {
+            let err_floc = match v.fileinfo {
+              Some(fi) =>
+                if fi.filenm is Some(_) {
+                  Some(fi)
+                } else {
+                  expanding_var.val.val
+                }
+              None => expanding_var.val.val
+            }
+            sync_fatal_error.val = Some(
+              (
+                err_floc,
+                "recursive variable '\{v.name}' references itself (eventually)",
+              ),
+            )
+            ok = false
+            break
+          }
+          let saved_varp = expanding_var.val
+          match v.fileinfo {
+            Some(fi) =>
+              if fi.filenm is Some(_) {
+                expanding_var.val = { val: Some(fi), }
+              }
+            None => ()
+          }
+          let mut set_reading = false
+          if reading_file.val is None {
+            set_reading = true
+            reading_file.val = v.fileinfo
+          }
+          let was_expanding = v.expanding
+          let saved_exp_count = v.exp_count
+          if was_expanding {
+            v.exp_count -= 1
+          }
+          v.expanding = true
+          cleanups.push(
+            CleanupVar(
+              v, was_expanding, saved_exp_count, saved_varp, set_reading,
+            ),
+          )
+          s = v.value
+          len = s.length()
+          p = 0
+          continue
+        }
+        NotFunc => ()
       }
       let beg = p + 1
       let simple_end = str_index_char(s, beg, closeparen)
       if simple_end < 0 {
-        return false
+        ok = false
+        break
       }
       let dollar_in = lindex(s, beg, simple_end, '$'.to_int())
       let var_spec : String = if dollar_in >= 0 {
@@ -473,7 +604,10 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
             p = scan
             match try_expand_argument_sync(s, beg, scan) {
               Some(v) => v
-              None => return false
+              None => {
+                ok = false
+                break
+              }
             }
           }
           None => {
@@ -493,16 +627,26 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
           let var_name = str_slice(var_spec, 0, colon)
           let v_opt = match lookup_variable_sync(var_name) {
             Ok(v) => v
-            Err(_) => return false
+            Err(_) => {
+              ok = false
+              break
+            }
           }
           match v_opt {
-            None => if warn_check(WtUndefinedVar) { return false }
+            None =>
+              if warn_check(WtUndefinedVar) {
+                ok = false
+                break
+              }
             Some(v) =>
               if v.value.length() > 0 {
                 let value = if v.recursive {
                   match try_recursively_expand_sync(v) {
                     Some(val) => val
-                    None => return false
+                    None => {
+                      ok = false
+                      break
+                    }
                   }
                 } else {
                   v.value
@@ -516,28 +660,120 @@ pub fn try_expand_string_sync(out : StringBuilder, s : String) -> Bool {
               }
           }
           if p >= len {
-            return true
+            break
           }
           p += 1
           continue
         }
       }
+      // Tail-call optimize simple variable expansion at end of current string.
+      if p + 1 >= len {
+        let v_opt = match lookup_variable_sync(var_spec) {
+          Ok(v) => v
+          Err(_) => {
+            ok = false
+            break
+          }
+        }
+        match v_opt {
+          None => {
+            if warn_check(WtUndefinedVar) {
+              ok = false
+            }
+            break
+          }
+          Some(v) => {
+            if v.value.length() == 0 && !v.append {
+              break
+            }
+            if !v.recursive {
+              out.write_string(v.value)
+              break
+            }
+            if v.expanding && env_recursion.val > 0UL {
+              if isdb(DB_VERBOSE) {
+                ok = false
+                break
+              }
+              match os_get_env_var(v.name) {
+                Some(ev) => out.write_string(ev)
+                None => ()
+              }
+              break
+            }
+            if v.append {
+              ok = false
+              break
+            }
+            if v.expanding && v.exp_count == 0 {
+              let err_floc = match v.fileinfo {
+                Some(fi) =>
+                  if fi.filenm is Some(_) {
+                    Some(fi)
+                  } else {
+                    expanding_var.val.val
+                  }
+                None => expanding_var.val.val
+              }
+              sync_fatal_error.val = Some(
+                (
+                  err_floc,
+                  "recursive variable '\{v.name}' references itself (eventually)",
+                ),
+              )
+              ok = false
+              break
+            }
+            let saved_varp = expanding_var.val
+            match v.fileinfo {
+              Some(fi) =>
+                if fi.filenm is Some(_) {
+                  expanding_var.val = { val: Some(fi), }
+                }
+              None => ()
+            }
+            let mut set_reading = false
+            if reading_file.val is None {
+              set_reading = true
+              reading_file.val = v.fileinfo
+            }
+            let was_expanding = v.expanding
+            let saved_exp_count = v.exp_count
+            if was_expanding {
+              v.exp_count -= 1
+            }
+            v.expanding = true
+            cleanups.push(
+              CleanupVar(
+                v, was_expanding, saved_exp_count, saved_varp, set_reading,
+              ),
+            )
+            s = v.value
+            len = s.length()
+            p = 0
+            continue
+          }
+        }
+      }
       if !try_expand_variable_output_sync(out, var_spec) {
-        return false
+        ok = false
+        break
       }
       if p >= len {
-        return true
+        break
       }
       p += 1
     } else {
       let single_name = str_slice(s, p, p + 1)
       if !try_expand_variable_output_sync(out, single_name) {
-        return false
+        ok = false
+        break
       }
       p += 1
     }
   }
-  true
+  unwind_sync_cleanups(cleanups, ok)
+  ok
 }
 
 ///|

@@ -1697,14 +1697,16 @@ fn try_expand_builtin_sync(
 }
 
 ///|
-/// Synchronous fast path for `handle_function`.
-/// Returns `>= 0` (close paren index) if handled synchronously,
-/// `-1` if not a built-in function name, or `-2` if async fallback is required.
-pub fn try_handle_function_sync(
+/// Tail-call-aware synchronous fast path for `handle_function`.
+/// When the function call is at the very end of `s` (`end + 1 == s.length()`),
+/// `if` and user-defined `call` return `TailStr`/`TailVar` (pushing any scope cleanup
+/// onto `cleanups`) so `try_expand_string_sync` loops in O(1) call stack.
+fn try_handle_function_sync_tail(
   out : StringBuilder,
   s : String,
   open_idx : Int32,
-) -> Int32 {
+  cleanups : Array[SyncCleanup],
+) -> SyncFuncResult {
   let openparen = s[open_idx].to_int()
   let closeparen = if openparen == '('.to_int() {
     ')'.to_int()
@@ -1714,7 +1716,7 @@ pub fn try_handle_function_sync(
   let name_start = open_idx + 1
   let entry = match lookup_function(s, name_start) {
     Some(e) => e
-    None => return -1
+    None => return NotFunc
   }
   match entry.name {
     "wildcard"
@@ -1724,7 +1726,7 @@ pub fn try_handle_function_sync(
     | "error"
     | "warning"
     | "info"
-    | "file" => return -2
+    | "file" => return NeedAsync
     _ => ()
   }
   let len = s.length()
@@ -1744,7 +1746,7 @@ pub fn try_handle_function_sync(
     end += 1
   }
   if count >= 0 {
-    return -2
+    return NeedAsync
   }
   let argv : Array[String] = []
   let mut p = beg
@@ -1760,17 +1762,147 @@ pub fn try_handle_function_sync(
     if entry.expand_args {
       match try_expand_argument_sync(s, p, next) {
         Some(a) => argv.push(a)
-        None => return -2
+        None => return NeedAsync
       }
     } else {
       argv.push(str_slice(s, p, next))
     }
     p = next + 1
   }
+  let is_tail = end + 1 == len
+  if is_tail && argv.length() >= entry.min_args && argv.length() > 0 {
+    if entry.name == "if" {
+      let (cbeg, cend) = strip_whitespace_bounds(argv[0])
+      let cond_nonempty = if cbeg >= cend {
+        false
+      } else {
+        match try_expand_argument_sync(argv[0], cbeg, cend) {
+          Some(c) => c.length() > 0
+          None => return NeedAsync
+        }
+      }
+      let idx = if cond_nonempty { 1 } else { 2 }
+      if idx < argv.length() {
+        let branch = argv[idx]
+        if str_index_char(branch, 0, '$'.to_int()) < 0 {
+          out.write_string(branch)
+          return Done(end)
+        }
+        return TailStr(branch)
+      }
+      return Done(end)
+    }
+    if entry.name == "call" {
+      let arg0 = argv[0]
+      let fstart = next_token_idx(arg0, 0)
+      let fend = end_of_token_idx(arg0, fstart)
+      let fname = str_slice(arg0, fstart, fend)
+      if fname.length() == 0 {
+        return Done(end)
+      }
+      match lookup_function(fname, 0) {
+        Some(builtin_entry) => {
+          let rest : Array[String] = []
+          for i = 1; i < argv.length(); i = i + 1 {
+            rest.push(argv[i])
+          }
+          return if try_expand_builtin_sync(out, rest, builtin_entry) {
+            Done(end)
+          } else {
+            NeedAsync
+          }
+        }
+        None => ()
+      }
+      let v_opt = match lookup_variable_sync(fname) {
+        Ok(v) => v
+        Err(_) => return NeedAsync
+      }
+      match v_opt {
+        None =>
+          return if warn_check(WtUndefinedVar) { NeedAsync } else { Done(end) }
+        Some(v) => {
+          if v.value.length() == 0 {
+            return Done(end)
+          }
+          let _ = push_new_variable_scope()
+          let saved_max = call_max_args.val
+          let saved_exp_count = v.exp_count
+          let arg0_trimmed = str_slice(arg0, 0, fend)
+          let mut i = 0
+          while i < argv.length() {
+            let val = if i == 0 { arg0_trimmed } else { argv[i] }
+            let _ = define_local_auto_variable_sync("\{i}", val)
+            i += 1
+          }
+          while i < saved_max {
+            let _ = define_local_auto_variable_sync("\{i}", "")
+            i += 1
+          }
+          v.exp_count = EXP_COUNT_MAX
+          call_max_args.val = i
+          cleanups.push(CleanupCall(v, saved_exp_count, saved_max))
+          return TailVar(v)
+        }
+      }
+    }
+  }
   if try_expand_builtin_sync(out, argv, entry) {
-    end
+    Done(end)
   } else {
-    -2
+    NeedAsync
+  }
+}
+
+///|
+/// Synchronous fast path for `handle_function`.
+/// Returns `>= 0` (close paren index) if handled synchronously,
+/// `-1` if not a built-in function name, or `-2` if async fallback is required.
+pub fn try_handle_function_sync(
+  out : StringBuilder,
+  s : String,
+  open_idx : Int32,
+) -> Int32 {
+  let cleanups : Array[SyncCleanup] = []
+  match try_handle_function_sync_tail(out, s, open_idx, cleanups) {
+    NotFunc => -1
+    NeedAsync => {
+      unwind_sync_cleanups(cleanups, false)
+      -2
+    }
+    Done(end) => {
+      unwind_sync_cleanups(cleanups, true)
+      end
+    }
+    TailStr(next_s) => {
+      let ok = try_expand_string_sync(out, next_s)
+      unwind_sync_cleanups(cleanups, ok)
+      if ok {
+        s.length() - 1
+      } else {
+        -2
+      }
+    }
+    TailVar(v) => {
+      let ok = if !v.recursive {
+        out.write_string(v.value)
+        true
+      } else {
+        match try_recursively_expand_sync(v) {
+          Some(val) => {
+            out.write_string(val)
+            true
+          }
+          None => false
+        }
+      }
+      unwind_sync_cleanups(cleanups, ok)
+      if ok {
+        s.length() - 1
+      } else {
+        -2
+      }
+    }
   }
 }
 
