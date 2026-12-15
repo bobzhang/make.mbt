@@ -599,6 +599,8 @@ pub fn os_get_env_vars() -> Map[String, String]
 
 pub fn os_init_cwd() -> Unit
 
+pub fn os_is_broken_pipe(Error) -> Bool
+
 pub fn os_is_dir(String) -> Bool
 
 pub fn os_is_exec_format_error(Error) -> Bool

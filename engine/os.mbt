@@ -410,9 +410,12 @@ pub async fn os_write_stderr(s : String) -> Unit {
 }
 
 ///|
-/// Extract a POSIX-style strerror message from an OS/IO error.
+/// Extract a POSIX-style strerror message from an OS/IO error,
+/// unwrapping `@io.ReaderError::TransportError` and `@io.WriterError::TransportError`.
 pub fn os_error_message(err : Error) -> String {
   match err {
+    @io.ReaderError::TransportError(inner, ..) => os_error_message(inner)
+    @io.WriterError::TransportError(inner, ..) => os_error_message(inner)
     @os_error.OsError(_, raw_code=_, context~) => {
       let full = err.to_string()
       let prefix = context + ": "
@@ -424,6 +427,18 @@ pub fn os_error_message(err : Error) -> String {
     }
     @xfs.IOError(msg) => msg
     _ => err.to_string()
+  }
+}
+
+///|
+/// Return true if err represents EPIPE / broken pipe (POSIX errno 32 on Darwin and Linux).
+pub fn os_is_broken_pipe(err : Error) -> Bool {
+  match err {
+    @io.WriterError::TransportError(inner, ..) => os_is_broken_pipe(inner)
+    @io.ReaderError::TransportError(inner, ..) => os_is_broken_pipe(inner)
+    @io.PipeClosed => true
+    @os_error.OsError(_, raw_code~, ..) => raw_code == 32
+    _ => os_error_message(err) == "Broken pipe"
   }
 }
 
@@ -551,12 +566,18 @@ pub fn os_stat_identity(path : String) -> @xfs.FileIdentity? {
 ///|
 /// Read directory entries (resolved against logical cwd).
 /// Returns None if directory cannot be opened.
+/// Pre-checks readability with `@xfs.open(..., mode=ReadOnly)` so unreadable
+/// directories (e.g. mode 0111/0000) return None quietly without triggering
+/// `moonbitlang/x/fs`'s native C `perror("opendir")` on stderr.
 pub fn os_read_dir(path : String) -> Array[String]? {
   if path.length() == 0 {
     return None
   }
+  let resolved = os_host_path(path)
   try {
-    let entries = @xfs.read_dir(os_host_path(path))
+    let probe = @xfs.open(resolved, mode=ReadOnly)
+    probe.close()
+    let entries = @xfs.read_dir(resolved)
     let res : Array[String] = Array(capacity=entries.length())
     for e in entries {
       res.push(e)

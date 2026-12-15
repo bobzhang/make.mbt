@@ -1796,60 +1796,141 @@ fn build_reexec_args(orig_args : Array[String]) -> Array[String] {
     None => return orig_args
     Some(a) => a
   }
+  let switches = get_switches()
+  let short_map = build_short_opt_map(switches)
+  let long_opts = build_long_options(switches)
   let res : Array[String] = []
   let mut mfidx = 0
   let mut i = 0
   let n = orig_args.length()
   while i < n {
     let a = orig_args[i]
-    if a.length() == 0 || a[0] != '-' || mfidx >= mfs.length() {
+    if a == "--" {
+      // Stop parsing options at "--"; copy "--" and all remaining operands verbatim.
+      while i < n {
+        res.push(orig_args[i])
+        i += 1
+      }
+      break
+    }
+    if a.length() <= 1 || a[0] != '-' || mfidx >= mfs.length() {
       res.push(a)
       i += 1
       continue
     }
     let mf = mfs[mfidx]
-    if a.length() >= 2 && a[1] == '-' {
+    if a[1] == '-' {
       // Long option.
-      if a == "--file" || a == "--makefile" {
-        i += 2
-      } else if a.has_prefix("--file=") || a.has_prefix("--makefile=") {
-        i += 1
+      let eq = str_index_char(a, 2, '='.to_int())
+      let opt_name = if eq >= 0 {
+        str_slice(a, 2, eq)
+      } else {
+        str_slice(a, 2, a.length())
+      }
+      let mut is_file_opt = a == "--file" ||
+        a == "--makefile" ||
+        a.has_prefix("--file=") ||
+        a.has_prefix("--makefile=")
+      let mut takes_req_arg = false
+      if !is_file_opt {
+        let mut match_count = 0
+        let mut matched_opt : LongOpt? = None
+        for lo in long_opts {
+          if lo.name == opt_name {
+            matched_opt = Some(lo)
+            match_count = 1
+            break
+          } else if lo.name.has_prefix(opt_name) {
+            matched_opt = Some(lo)
+            match_count += 1
+          }
+        }
+        if match_count == 1 {
+          match matched_opt {
+            Some(lo) =>
+              if lo.val == 'f'.to_int() {
+                is_file_opt = true
+              } else if eq < 0 && lo.has_arg is ReqArg {
+                takes_req_arg = true
+              }
+            None => ()
+          }
+        }
+      }
+      if is_file_opt {
+        i += if eq >= 0 { 1 } else { 2 }
+        if mfidx == stdin_offset.val {
+          res.push("--temp-stdin=" + mf)
+        } else {
+          res.push("-f" + mf)
+        }
+        mfidx += 1
       } else {
         res.push(a)
-        i += 1
-        continue
+        if takes_req_arg && i + 1 < n {
+          res.push(orig_args[i + 1])
+          i += 2
+        } else {
+          i += 1
+        }
       }
-      if mfidx == stdin_offset.val {
-        res.push("--temp-stdin=" + mf)
-      } else {
-        res.push("-f" + mf)
-      }
-      mfidx += 1
       continue
     }
-    // Short option cluster containing 'f'.
-    let fpos = str_index_char(a, 1, 'f'.to_int())
-    if fpos < 0 {
-      res.push(a)
-      i += 1
-      continue
-    }
-    let at_end = fpos + 1 == a.length()
-    if mfidx == stdin_offset.val {
-      if fpos > 1 {
-        res.push(str_slice(a, 0, fpos))
+    // Short option cluster: walk character by character using short_map so attached
+    // arguments of other options (e.g. -C/tmp/from_dir) are never scanned for 'f'.
+    let alen = a.length()
+    let mut j = 1
+    let mut handled = false
+    while j < alen {
+      let ch = a[j].to_int()
+      if ch == 'f'.to_int() {
+        let at_end = j + 1 == alen
+        if mfidx == stdin_offset.val {
+          if j > 1 {
+            res.push(str_slice(a, 0, j))
+          }
+          res.push("--temp-stdin=" + mf)
+          i += if at_end { 2 } else { 1 }
+        } else if at_end {
+          res.push(a)
+          res.push(mf)
+          i += 2
+        } else {
+          res.push(str_slice(a, 0, j + 1) + mf)
+          i += 1
+        }
+        mfidx += 1
+        handled = true
+        break
       }
-      res.push("--temp-stdin=" + mf)
-      i += if at_end { 2 } else { 1 }
-    } else if at_end {
+      match short_map.get(ch) {
+        Some(ReqArg) => {
+          res.push(a)
+          if j + 1 == alen && i + 1 < n {
+            res.push(orig_args[i + 1])
+            i += 2
+          } else {
+            i += 1
+          }
+          handled = true
+          break
+        }
+        Some(OptArg) => {
+          if j + 1 < alen {
+            res.push(a)
+            i += 1
+            handled = true
+            break
+          }
+          j += 1
+        }
+        Some(NoArg) | None => j += 1
+      }
+    }
+    if !handled {
       res.push(a)
-      res.push(mf)
-      i += 2
-    } else {
-      res.push(str_slice(a, 0, fpos + 1) + mf)
       i += 1
     }
-    mfidx += 1
   }
   res
 }
@@ -2712,12 +2793,22 @@ pub async fn run_main() -> Unit {
     run_make_main(argv0, cli_args)
   } catch {
     MakeExit(code) => os_exit(code)
-    err => {
-      os_write_stderr("\{program.val}: *** \{err}.  Stop.\n")
-      main_die_cleanup(MAKE_FAILURE) catch {
-        _ => ()
+    err =>
+      if os_is_broken_pipe(err) {
+        // Match POSIX default SIGPIPE termination: clean up temp stdin and exit
+        // quietly without emitting an internal error or status 2.
+        temp_stdin_unlink()
+        os_exit(141)
+      } else {
+        os_write_stderr(
+          "\{program.val}: *** \{os_error_message(err)}.  Stop.\n",
+        ) catch {
+          _ => ()
+        }
+        main_die_cleanup(MAKE_FAILURE) catch {
+          _ => ()
+        }
+        os_exit(MAKE_FAILURE)
       }
-      os_exit(MAKE_FAILURE)
-    }
   }
 }

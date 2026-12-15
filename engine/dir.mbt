@@ -24,12 +24,9 @@ priv struct Directory {
 let directories_cache : Map[String, Directory] = Map([])
 
 ///|
-/// Deduplication index of DirectoryContents by (mtime_sec, mtime_nsec) -> [(FileIdentity, DirectoryContents)].
-/// Bucketing by mtime gives O(1) lookup while comparing exact @xfs.FileIdentity (dev, ino) equality.
-let dir_contents_by_id : Map[
-  (Int64, Int32),
-  Array[(@xfs.FileIdentity, DirectoryContents)],
-] = Map([])
+/// Deduplication index of DirectoryContents by @xfs.FileIdentity (dev, ino) equality,
+/// independent of mutable directory mtime so modifying a directory never splits aliases.
+let dir_contents_by_id : Array[(@xfs.FileIdentity, DirectoryContents)] = []
 
 ///|
 let next_dir_contents_id : Ref[Int32] = { val: 1, }
@@ -72,22 +69,14 @@ fn load_directory_contents(dir_name : String) -> DirectoryContents? {
   }
   match os_stat_identity(dir_name) {
     Some(fid) => {
-      let mkey = match os_stat_mtime(dir_name) {
-        Some(m) => m
-        None => (0L, 0)
-      }
-      match dir_contents_by_id.get(mkey) {
-        Some(bucket) =>
-          for entry in bucket {
-            let (existing_fid, existing_dc) = entry
-            if existing_fid == fid {
-              if existing_dc.counter != command_count.val {
-                populate_directory_contents(existing_dc, dir_name)
-              }
-              return Some(existing_dc)
-            }
+      for entry in dir_contents_by_id {
+        let (existing_fid, existing_dc) = entry
+        if existing_fid == fid {
+          if existing_dc.counter != command_count.val {
+            populate_directory_contents(existing_dc, dir_name)
           }
-        None => ()
+          return Some(existing_dc)
+        }
       }
       let id = next_dir_contents_id.val
       next_dir_contents_id.val += 1
@@ -98,10 +87,7 @@ fn load_directory_contents(dir_name : String) -> DirectoryContents? {
         dirfiles: Map([]),
       }
       populate_directory_contents(dc, dir_name)
-      match dir_contents_by_id.get(mkey) {
-        Some(bucket) => bucket.push((fid, dc))
-        None => dir_contents_by_id[mkey] = [(fid, dc)]
-      }
+      dir_contents_by_id.push((fid, dc))
       Some(dc)
     }
     None => {
