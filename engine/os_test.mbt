@@ -298,3 +298,140 @@ async test "output-sync: temp file dump, cleanup, and single TMPDIR warning (P1-
     None => @env.unset_env_var("TMPDIR")
   }
 }
+
+///|
+async test "cli: DEFAULT_GOAL globbing, DELETE_ON_ERROR pid<0, and CLI validation (P1-3, P1-8, P1-9)" {
+  let base = "/tmp/mbt_make_test_p1_3_8_9"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  defer @engine.os_remove_recursive(base)
+
+  // P1-3: .DEFAULT_GOAL expands glob patterns (PARSEFS_NONE)
+  @engine.os_write_file_text(base + "/foo.t", "")
+  @engine.os_write_file_text(
+    base + "/M_dg",
+    ".DEFAULT_GOAL := *.t\nfoo.t:\n\t@echo matched_glob\n",
+  )
+  @engine.start_output_capture()
+  let mut rc_dg = 0
+  @engine.run_make_main("make", ["-C", base, "-f", "M_dg", "-B"]) catch {
+    @engine.MakeExit(c) => rc_dg = c
+    err => raise err
+  }
+  let (out_dg, _) = @engine.stop_output_capture()
+  assert_eq(rc_dg, 0)
+  assert_true(out_dg.contains("matched_glob"))
+
+  // P1-8: .DELETE_ON_ERROR must NOT delete target when line 2 fails to spawn (pid < 0)
+  @engine.os_write_file_text(
+    base + "/M_del",
+    ".DELETE_ON_ERROR:\ntgt.out:\n\t@touch $@\n\t/nonexistent_cmd_xyz_p1_8\n",
+  )
+  @engine.start_output_capture()
+  let mut rc_del = 0
+  @engine.run_make_main("make", ["-C", base, "-f", "M_del"]) catch {
+    @engine.MakeExit(c) => rc_del = c
+    err => raise err
+  }
+  let _ = @engine.stop_output_capture()
+  assert_eq(rc_del, 2)
+  assert_true(@engine.os_path_exists(base + "/tgt.out"))
+
+  // P1-9: -j "" rejected, -j 3000000000 preserved unsigned, --bogus=123 full arg,
+  // --jobserver-style=bogus fatal, --sync-mutex=bogus error, --jobserver-auth=bogus error
+  @engine.os_write_file_text(
+    base + "/M_cli",
+    "all:\n\t@echo MF=[$(MAKEFLAGS)]\n",
+  )
+
+  @engine.start_output_capture()
+  let mut rc_jempty = 0
+  @engine.run_make_main("make", ["-C", base, "-f", "M_cli", "-j", ""]) catch {
+    @engine.MakeExit(c) => rc_jempty = c
+    err => raise err
+  }
+  let (_, err_jempty) = @engine.stop_output_capture()
+  assert_eq(rc_jempty, 2)
+  assert_true(
+    err_jempty.contains("the '-j' option requires a positive integer argument"),
+  )
+
+  @engine.start_output_capture()
+  let mut rc_jbig = 0
+  @engine.run_make_main("make", ["-C", base, "-f", "M_cli", "-j", "3000000000"]) catch {
+    @engine.MakeExit(c) => rc_jbig = c
+    err => raise err
+  }
+  let (out_jbig, _) = @engine.stop_output_capture()
+  assert_eq(rc_jbig, 0)
+  assert_true(out_jbig.contains("MF=[ -j3000000000]"))
+
+  @engine.start_output_capture()
+  let mut rc_bogus = 0
+  @engine.run_make_main("make", ["-C", base, "-f", "M_cli", "--bogus=123"]) catch {
+    @engine.MakeExit(c) => rc_bogus = c
+    err => raise err
+  }
+  let (_, err_bogus) = @engine.stop_output_capture()
+  assert_eq(rc_bogus, 2)
+  assert_true(err_bogus.contains("unrecognized option '--bogus=123'"))
+
+  @engine.start_output_capture()
+  let mut rc_style = 0
+  @engine.run_make_main("make", [
+    "-C", base, "-f", "M_cli", "--jobserver-style=bogus", "-j2",
+  ]) catch {
+    @engine.MakeExit(c) => rc_style = c
+    err => raise err
+  }
+  let (_, err_style) = @engine.stop_output_capture()
+  assert_eq(rc_style, 2)
+  assert_true(err_style.contains("unknown jobserver auth style 'bogus'"))
+
+  @engine.start_output_capture()
+  let mut rc_sm = 0
+  @engine.run_make_main("make", [
+    "-C", base, "-f", "M_cli", "--sync-mutex=bogus",
+  ]) catch {
+    @engine.MakeExit(c) => rc_sm = c
+    err => raise err
+  }
+  let (_, err_sm) = @engine.stop_output_capture()
+  assert_eq(rc_sm, 0)
+  assert_true(err_sm.contains("invalid --sync-mutex string 'bogus'"))
+
+  @engine.start_output_capture()
+  let mut rc_ja = 0
+  @engine.run_make_main("make", [
+    "-C", base, "-f", "M_cli", "--jobserver-auth=bogus",
+  ]) catch {
+    @engine.MakeExit(c) => rc_ja = c
+    err => raise err
+  }
+  let (_, err_ja) = @engine.stop_output_capture()
+  assert_eq(rc_ja, 0)
+  assert_true(err_ja.contains("invalid --jobserver-auth string 'bogus'"))
+}
+
+///|
+async test "wrapper: symlinked scripts/wasm/make resolves repo root and keeps argv0 (P1-1)" {
+  let base = "/tmp/mbt_make_test_p1_1_sym"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  defer @engine.os_remove_recursive(base)
+  let repo = @engine.os_get_cwd()
+  // Only run when invoked from repo root after release build exists
+  if @engine.os_path_exists(repo + "/scripts/wasm/make") &&
+    @engine.os_path_exists(
+      repo + "/_build/wasm/release/build/cmd/make/make.wasm",
+    ) {
+    @afs.symlink(target=repo + "/scripts/wasm/make", base + "/gmake")
+    let (rc, out_b) = @engine.os_run_process_collect(
+      base + "/gmake",
+      ["-v"],
+      @engine.os_get_env_vars(),
+    )
+    assert_eq(rc, 0)
+    assert_true(@engine.os_bytes_to_string(out_b).contains("GNU Make 4.4.90"))
+  }
+}

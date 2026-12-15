@@ -4,8 +4,8 @@
 
 - `moon check --target wasm`: OK (0 warnings, 0 errors)
 - `moon check --target native`: OK (0 warnings, 0 errors)
-- `moon test --target wasm`: **41 / 41 passed** (0 failed)
-- `moon test --target native`: **41 / 41 passed** (0 failed)
+- `moon test --target wasm`: **52 / 52 passed** (0 failed)
+- `moon test --target native`: **52 / 52 passed** (0 failed)
 - `moon build --release --target wasm cmd/make`: OK
 - `moon build --release --target native cmd/make`: OK
 
@@ -16,7 +16,15 @@ Unit test suites:
 - `engine/function_test.mbt` (9 tests)
 - `engine/file_rule_vpath_test.mbt` (6 tests)
 - `engine/read_test.mbt` (9 tests)
-- `engine/ar_test.mbt` (1 test covering Unix/SysV, GNU `//`, BSD `#1/LEN` archives, `ar_glob`, `ar_touch`, `ar_name_equal`)
+- `engine/ar_test.mbt` (1 test covering Unix/SysV, GNU `//`, BSD `#1/LEN` archives, UTF-8 member names, `ar_glob`, `string_glob`, `ar_touch`, `ar_name_equal`)
+- `engine/os_test.mbt` (11 tests covering surrogateescape codec, empty/0111 paths, relative `TMPDIR`, `$(wildcard)` Make `HOME` & `\.`, `$(shell)` fast/slow/`ENOEXEC`, `.ONESHELL` echo, `format_printf_g`/`format_skew_seconds`/load average/`signame`, `-L` `ELOOP` stat error, `-include` `EMFILE` fatal, `-O` temp files, `.DEFAULT_GOAL` glob, `.DELETE_ON_ERROR` `pid<0`, CLI validation, symlinked wrapper)
+
+## Stress Regression Tests (`wasm` & `native`)
+
+- `tests/stress/deep_chain.sh scripts/wasm/make`: **PASS** (10,000-deep dependency chain)
+- `tests/stress/deep_call.sh scripts/wasm/make`: **PASS** (3,000-deep recursive `$(call)`)
+- `tests/stress/deep_chain.sh scripts/native/make`: **PASS** (10,000-deep dependency chain)
+- `tests/stress/deep_call.sh scripts/native/make`: **PASS** (3,000-deep recursive `$(call)`)
 
 ## GNU Make Perl Test Suite (`wasm` & `native`)
 

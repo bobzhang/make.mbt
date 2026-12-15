@@ -1314,6 +1314,13 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
 }
 
 ///|
+/// Reset logical cwd to the host process cwd (without disturbing unit-test stdio capture).
+pub fn os_reset_cwd() -> Unit {
+  logical_cwd.val = ""
+  os_init_cwd()
+}
+
+///|
 /// Reset OS module state (for unit tests).
 pub fn reset_os_globals() -> Unit {
   logical_cwd.val = ""

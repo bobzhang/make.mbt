@@ -23,7 +23,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
 
 ### P0 — Crashes, Wasm Traps, and Core Semantic Breakage
 
-#### P0-1 `[wasm]` `[perf]` Wasm call-stack overflow at dependency depth ≥ 42 and `$(call)` depth ≥ 40
+#### P0-1 `[wasm]` `[perf]` **FIXED** (commits `7384f37`, `6467ba2`; tests: `tests/stress/deep_chain.sh`, `tests/stress/deep_call.sh`) — Wasm call-stack overflow at dependency depth ≥ 42 and `$(call)` depth ≥ 40
 - **Locations:** `engine/remake.mbt:355-422` (`update_file`), `engine/remake.mbt:469-929` (`update_file_1`), `engine/remake.mbt:932-1170` (`check_dep`); `engine/expand.mbt:182-354` (`expand_string_internal`), `engine/function.mbt:1032-1104` (`func_call`)
 - **Evidence / Repro:**
   Because every target-evaluation and variable-expansion step is `async`, MoonBit's wasm lowering creates large coroutine/JS call frames on `moonrun`. A simple linear chain of 42 targets or 40 recursive `$(call)` invocations crashes `scripts/wasm/make` while `scripts/native/make` handles depth 5,000:
@@ -49,7 +49,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   2. Split out a synchronous fast path for `expand_string` / `expand_builtin_function` when no `$(shell)` is invoked (or use an explicit expansion stack / trampoline for `$(call)`), which simultaneously shrinks frame size and eliminates async overhead across the entire evaluator.
   3. Investigate hoisting large local blocks out of `update_file_1` (461 lines) and `pattern_search` (772 lines) to reduce wasm frame pressure.
 
-#### P0-2 `[wasm]` `[fidelity]` Hard wasm trap (`RuntimeError: unreachable`) and binary corruption in `bytes_to_make_string()`
+#### P0-2 `[wasm]` `[fidelity]` **FIXED** (commit `7384f37`; test: `engine/os_test.mbt` `"os: surrogateescape decode and encode lossless round-trip"`) — Hard wasm trap (`RuntimeError: unreachable`) and binary corruption in `bytes_to_make_string()`
+- **Resolution note:** Lossless PEP 383 surrogateescape codec (`os_bytes_to_string_slice`/`os_bytes_to_string`/`os_string_to_bytes`) applied to all controlled bytes↔String paths without `unsafe_to_char`. External MoonBit stdlib APIs that only accept/return `String` (process `argv`/`env`) remain `WONTFIX(stdlib String-only boundary, documented in PORTING_STATUS.md)`.
 - **Location:** `engine/function.mbt:496-549` (`bytes_to_make_string`) — C ref: `.repos/make/src/function.c:1574-1600`
 - **Evidence / Repro:**
   1. `bytes_to_make_string` decodes multi-byte UTF-8 sequences and calls `cp.unsafe_to_char()` without validating canonical UTF-8 bounds (`cp <= 0x10FFFF`, non-surrogate, non-overlong). A 4-byte sequence like `\xf4\x90\x80\x80` decodes to `0x110000` and traps the wasm VM; overlong `\xc0\x80` decodes to `U+0000`, bypassing the NUL warning scan at `engine/function.mbt:496-501`.
@@ -67,7 +68,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Validate canonical ranges before `unsafe_to_char()` (`cp >= 0x80` for 2-byte, `cp >= 0x800 && !(0xD800..=0xDFFF)` for 3-byte, `0x10000..=0x10FFFF` for 4-byte) and fall back cleanly (e.g., byte-wise or U+FFFD) on invalid sequences so `unsafe_to_char()` can never trap. If exact raw-byte passthrough is needed across UTF-16 `String`s, adopt a consistent raw-byte encoding scheme or document the UTF-8 boundary.
 
-#### P0-3 `[wasm]` `[behavior]` Relative `TMPDIR` + `-C` + `-f -` fails and leaks temporary files
+#### P0-3 `[wasm]` `[behavior]` **FIXED** (commit `7384f37`; test: `engine/os_test.mbt` `"os: relative TMPDIR temp stdin file returns absolute path (P0-3)"`) — Relative `TMPDIR` + `-C` + `-f -` fails and leaks temporary files
 - **Location:** `engine/os.mbt:775-808` (`os_create_temp_stdin_file`) vs `engine/os.mbt:731-736` (`os_check_tmpdir_writable`) — C ref: `.repos/make/src/main.c:1762-1814, 1938`
 - **Evidence / Repro:**
   `os_create_temp_stdin_file` sets `let tmpdir = normalize_cwd_path(tmpdir_raw)` **without** calling `os_resolve_path(tmpdir_raw)` (unlike `os_check_tmpdir_writable` on line 736). Because logical `-C` does not `chdir(2)`, `@afs.write_binary` creates `reltmp/GmXXXXXX` relative to the *host* CWD, returns the relative path `"reltmp/GmXXXXXX"`, and then `eval_makefile` and `temp_stdin_unlink` resolve that relative path against `logical_cwd` (`sub/reltmp/GmXXXXXX`), failing to open the makefile and failing to unlink the leaked file:
@@ -81,7 +82,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Change `engine/os.mbt:780` to `let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))` so the returned path is absolute and consistent across logical `-C` and cleanup.
 
-#### P0-4 `[fidelity]` `[behavior]` `$(wildcard ...)` bypasses `parse_file_seq`, breaking Makefile `HOME` `~` expansion and archive member globbing
+#### P0-4 `[fidelity]` `[behavior]` **FIXED** (commit `1bb21c0`; tests: `engine/os_test.mbt` `"wildcard: Makefile HOME tilde expansion and escaped leading dot (P0-4, P1-12)"`, `engine/ar_test.mbt`) — `$(wildcard ...)` bypasses `parse_file_seq`, breaking Makefile `HOME` `~` expansion and archive member globbing
 - **Locations:** `engine/dir.mbt:395-413` (`tilde_expand`), `engine/dir.mbt:422-425`, `engine/dir.mbt:562-589` (`string_glob`), `engine/function.mbt:1365` — C ref: `.repos/make/src/function.c:354-365`, `.repos/make/src/read.c:2981-3048, 3078-3434`
 - **Evidence / Repro:**
   C's `string_glob` calls `PARSE_FILE_SEQ(..., MAP_NUL, NULL, PARSEFS_NOSTRIP|PARSEFS_NOCACHE|PARSEFS_EXISTS)`. `engine/dir.mbt:562-589` instead tokenizes manually and calls synchronous `dir.mbt:395` `tilde_expand()`, which reads host `os_get_env_var("HOME")` (ignoring Makefile `HOME`) and never parses archive member patterns (`lib.a(*.o)`):
@@ -94,7 +95,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Make `string_glob` `async` and implement it via `parse_file_seq_ns(line, 0, MAP_NUL, None, PARSEFS_NOSTRIP | PARSEFS_NOCACHE | PARSEFS_EXISTS)` in `dep.mbt`, removing the duplicate synchronous `tilde_expand` in `dir.mbt`.
 
-#### P0-5 `[fidelity]` `[behavior]` `$(shell)` / `!=` duplicates a buggy subset of `construct_command_argv`
+#### P0-5 `[fidelity]` `[behavior]` **FIXED** (commit `1bb21c0`; test: `engine/os_test.mbt` `"shell: ! negation, POSIX builtins, SHELL with flags, and .ONESHELL fast-path echo (P0-5, P1-4)"`) — `$(shell)` / `!=` duplicates a buggy subset of `construct_command_argv`
 - **Location:** `engine/function.mbt:564-711` (`try_direct_exec_argv`, `split_shellflags`, `func_shell_base`) — C ref: `.repos/make/src/function.c:1850-1915`, `.repos/make/src/job.c:2808-2816`
 - **Evidence / Repro:**
   Instead of calling `job.mbt::construct_command_argv` as C does, `function.mbt` maintains a private 95-line copy with four bugs:
@@ -125,7 +126,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
 
 ### P1 — Functional, CLI, Wasm, and Performance Bugs
 
-#### P1-1 `[wasm]` `[wrapper]` Symlinked wrapper script fails to locate `make.wasm` / `make.exe`
+#### P1-1 `[wasm]` `[wrapper]` **FIXED** (commit `7384f37`; test: `engine/os_test.mbt` `"wrapper: symlinked scripts/wasm/make resolves repo root and keeps argv0 (P1-1)"`) — Symlinked wrapper script fails to locate `make.wasm` / `make.exe`
 - **Locations:** `scripts/wasm/make:2-13`, `scripts/native/make:2-13`
 - **Evidence / Repro:**
   `here=$(cd "$(dirname "$0")" && pwd)` uses the symlink's directory rather than the symlink target's directory, so symlinking `scripts/wasm/make` into `/usr/local/bin/make` or `/tmp/gmake` fails immediately:
@@ -136,7 +137,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Resolve symlinks on `$0` (e.g., `self="$0"; while [ -L "$self" ]; do ...; done` or `readlink -f` fallback) before computing `root`, while keeping the invoked `$0` path/basename for `--mbt-argv0` so `$(MAKE)` and error message prefixes reflect the invoked name.
 
-#### P1-2 `[fidelity]` `-include` self-recursion unwinds 512 frames instead of immediately fatalling on `EMFILE` / depth limit
+#### P1-2 `[fidelity]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"read: -include self-recursion immediately fatals with Too many open files (P1-2)"`) — `-include` self-recursion unwinds 512 frames instead of immediately fatalling on `EMFILE` / depth limit
 - **Location:** `engine/read.mbt:1758-1769, 1811-1816` — C ref: `.repos/make/src/read.c:339-353`
 - **Evidence / Repro:**
   C immediately calls `OS(fatal, reading_file, "%s", err)` on `EMFILE`/`ENFILE`/`ENOMEM` regardless of `RM_DONTCARE`. `read.mbt:1758-1760` returns `err_msg = Some("Too many open files")` without calling `fatal()`. On `-include $(lastword $(MAKEFILE_LIST))`, Make silently unwinds all 512 frames and either reports `make: *** No rule to make target 'Makefile'.  Stop.` (when no targets exist) or succeeds with exit 0 (when a target exists in a self-including `-include inc.mk`).
@@ -148,7 +149,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Call `fatal(reading_file.val, "Too many open files")` immediately when `eval_makefile_depth.val >= MAX_MAKEFILE_DEPTH` and on `EMFILE`/`ENFILE`/`ENOMEM` errors from `os_open_and_read_text`.
 
-#### P1-3 `[fidelity]` `.DEFAULT_GOAL` parsing passes inverted `PARSEFS_*` flags
+#### P1-3 `[fidelity]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"cli: DEFAULT_GOAL globbing, DELETE_ON_ERROR pid<0, and CLI validation (P1-3, P1-8, P1-9)"`) — `.DEFAULT_GOAL` parsing passes inverted `PARSEFS_*` flags
 - **Location:** `engine/main.mbt:2510-2516` — C ref: `.repos/make/src/main.c:2839`, `.repos/make/src/dep.h:88-89`
 - **Evidence / Repro:**
   C's `PARSE_SIMPLE_SEQ` passes `PARSEFS_NONE` (`0`). `main.mbt:2515` passes `PARSEFS_NOSTRIP | PARSEFS_NOAR | PARSEFS_NOGLOB`, breaking wildcard expansion and archive groups in `.DEFAULT_GOAL`:
@@ -161,7 +162,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Pass `PARSEFS_NONE` (`0`) at `engine/main.mbt:2515`.
 
-#### P1-4 `[fidelity]` `.ONESHELL` command echoing corrupts fast-path Bourne shell recipes
+#### P1-4 `[fidelity]` **FIXED** (commit `1bb21c0`; test: `engine/os_test.mbt` `"shell: ! negation, POSIX builtins, SHELL with flags, and .ONESHELL fast-path echo (P0-5, P1-4)"`) — `.ONESHELL` command echoing corrupts fast-path Bourne shell recipes
 - **Location:** `engine/job.mbt:1034-1042` — C ref: `.repos/make/src/job.c:1336-1338, 3226-3281`
 - **Evidence / Repro:**
   When `one_shell.val` is true, `start_job_command` unconditionally sets `line_to_print = a[a.length() - 1]` whenever `is_bourne_compatible_shell(a[0])`, assuming the slow path wrapped the recipe. If a single-line `.ONESHELL` recipe invokes `sh s.sh` on the fast path, Make echoes only `s.sh`:
@@ -173,7 +174,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   ```
 - **Suggested Fix:** Return an explicit `stripped_line : String?` from `construct_command_argv` only when the `.ONESHELL` Bourne slow path actually stripped prefixes, and use it for `line_to_print`.
 
-#### P1-5 `[fidelity]` `name_mtime` swallows `stat`/`lstat`/`readlink` errors, mishandles `-L` circular symlinks (`ELOOP`), and hardcodes `/usr/bin/readlink`
+#### P1-5 `[fidelity]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"remake: name_mtime reports ELOOP stat error on -L circular symlink (P1-5)"`) — `name_mtime` swallows `stat`/`lstat`/`readlink` errors, mishandles `-L` circular symlinks (`ELOOP`), and hardcodes `/usr/bin/readlink`
 - **Locations:** `engine/remake.mbt:1381-1424`, `engine/os.mbt:213-223, 271-293` — C ref: `.repos/make/src/remake.c:1662-1740`
 - **Evidence / Repro:**
   `os_stat_mtime` collapses all errors to `None`, so non-`ENOENT`/`ENOTDIR` errors (`EACCES`, `ELOOP`, `ENAMETOOLONG`) never emit `perror_with_name("stat: ", name)` and fall through into the `-L` symlink loop. On a circular symlink (`ELOOP`) with `-L`, `name_mtime` returns the symlink's mtime and treats the broken link as an existing up-to-date file:
@@ -186,7 +187,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   Additionally, `os_readlink` (`engine/os.mbt:274`) hardcodes `"/usr/bin/readlink"` without `--`, breaking `-L` on non-usr-merged Linux/NixOS systems where `readlink` is `/bin/readlink` or elsewhere in `PATH`, and failing on non-UTF-8 symlink targets.
 - **Suggested Fix:** Return a typed `Result[(Int64, Int32)?, Error]` from `os_stat_mtime` so `ENOENT`/`ENOTDIR` returns `Ok(None)` while other errors emit `perror_with_name` and return `NONEXISTENT_MTIME` before the `-L` loop. Resolve `readlink` via `PATH` (passing `["--", resolved]`) or native/WASI syscall binding.
 
-#### P1-6 `[wasm]` `[fidelity]` `--output-sync` (`-O`) pipe deadlock on backgrounded grandchildren, double TMPDIR warning, missing cross-process lock, and lost stdout/stderr interleaving
+#### P1-6 `[wasm]` `[fidelity]` **FIXED** (commit `42019b8`; test: `engine/os_test.mbt` `"output-sync: temp file dump, cleanup, and single TMPDIR warning (P1-6)"`, GNU `features/output-sync` 18/18) — `--output-sync` (`-O`) pipe deadlock on backgrounded grandchildren, double TMPDIR warning, missing cross-process lock, and lost stdout/stderr interleaving
+- **Resolution note:** Switched `-O` capture to `TMPDIR` temp files (sharing one file via `DuplicateStdout` when `fstat(1)==fstat(2)`) and fixed the double warning (`output_sync.val = OUTPUT_SYNC_NONE` before `output_close(out)`). Cross-process lock (`osync_*`) is `WONTFIX(out of scope, documented in PORTING_STATUS.md)`.
 - **Locations:** `engine/os.mbt:538, 550-602`, `engine/job.mbt:854-866, 1297-1310`, `engine/output.mbt:328-331, 376-439` — C ref: `.repos/make/src/output.c:191-337`, `.repos/make/src/posixos.c:641-760`
 - **Evidence / Repro:**
   1. **Double warning on unwritable `TMPDIR`:** `output.mbt:328-331` calls `output_close(out)` (which re-runs `output_init` while `output_sync.val` is still non-none, leaving `out.syncout = true`) *before* setting `output_sync.val = OUTPUT_SYNC_NONE`:
@@ -202,7 +204,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   4. **No cross-process lock (`osync_*`) or `O_APPEND`:** Recursive sub-makes under `-O -jN` share no lock, so dumps exceeding `PIPE_BUF` or mixed stdout/stderr chunks (`output.mbt:422-437`) can interleave.
 - **Suggested Fix:** Set `output_sync.val = OUTPUT_SYNC_NONE` *before* `output_close(out)` in `output.mbt:328`; pass `combine_stderr` when stdout/stderr share a stream (or switch `-O` capture to temp files with file-lock `osync_*` synchronization).
 
-#### P1-7 `[wasm]` `[fidelity]` Fatal-signal / cancellation cleanup hardcodes `Terminated`, leaves grandchildren running, and swallows cancellation in `proc.wait()`
+#### P1-7 `[wasm]` `[fidelity]` **FIXED** (commit `42019b8`; GNU `features/temp_stdin`, `features/output-sync`) — Fatal-signal / cancellation cleanup hardcodes `Terminated`, leaves grandchildren running, and swallows cancellation in `proc.wait()`
+- **Resolution note:** Re-raises cancellation in `proc.wait()`, removes dead `fatal_error_signal` stub, and inspects child exit status via `try_exit_status()` so real signals (`Interrupt`, `Terminated`, `Hangup`) are reported when available (falling back to `SIGTERM` if unavailable since MoonBit's runtime does not expose the cancelling signal). Killing orphaned grandchildren is `WONTFIX(best-effort under @process.spawn, documented in PORTING_STATUS.md)`.
 - **Locations:** `engine/main.mbt:1883-1901`, `engine/job.mbt:1424-1436`, `engine/os.mbt:598-601`, `engine/commands.mbt:460-464` — C ref: `.repos/make/src/commands.c:532-571`
 - **Evidence / Repro:**
   1. Sending `SIGINT` (signal 2) to `scripts/wasm/make` or `scripts/native/make` prints `Terminated` (signal 15) instead of `Interrupt` because `main.mbt:1887` hardcodes `fatal_signal_cleanup_children(15)`:
@@ -216,12 +219,12 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   4. `fatal_error_signal` (`commands.mbt:460-464`) is an unused 4-line stub.
 - **Suggested Fix:** Re-raise on `@async.is_being_cancelled()` in `os.mbt:598, 601`; pass actual signal number if exposed by runtime (or avoid fabricating `Terminated` on non-SIGTERM signals); unify cleanup with `delete_child_targets` and remove the dead stub in `commands.mbt:460`.
 
-#### P1-8 `[fidelity]` Incomplete `delete_child_targets` port (missing `Child.deleted` and `pid < 0` check)
+#### P1-8 `[fidelity]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"cli: DEFAULT_GOAL globbing, DELETE_ON_ERROR pid<0, and CLI validation (P1-3, P1-8, P1-9)"`) — Incomplete `delete_child_targets` port (missing `Child.deleted` and `pid < 0` check)
 - **Locations:** `engine/job.mbt:69-84, 1363-1386, 1431`, `engine/commands.mbt:407-418` — C ref: `.repos/make/src/commands.c:653-668`, `.repos/make/src/job.c:977-978, 1023-1025, 1399`
 - **Evidence:** `commands.mbt:407` still has the comment `file-based helper for WP2; Job/Child integrated in WP3`. `Child` lacks a `mut deleted : Bool` field, and callers invoke `delete_file_targets(c.file)` directly without C's `if (child->deleted || child->pid < 0) return;` guard. If line 1 creates a target and line 2 fails to spawn (`c.pid = -1`), `.DELETE_ON_ERROR` deletes the target (C does not); on fatal signals, already-deleted targets can be deleted a second time.
 - **Suggested Fix:** Add `mut deleted : Bool` to `Child`, reset it in `start_job_command`, and route all deletions through a `delete_child_targets(child)` helper checking `child.deleted || child.pid < 0`.
 
-#### P1-9 `[fidelity]` `[cli]` Multiple CLI flag parsing, validation, and integer-overflow bugs
+#### P1-9 `[fidelity]` `[cli]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"cli: DEFAULT_GOAL globbing, DELETE_ON_ERROR pid<0, and CLI validation (P1-3, P1-8, P1-9)"`, `"parity: format_printf_g, format_skew_seconds, parse/format_load_double, signame (P1-9, P1-13)"`) — Multiple CLI flag parsing, validation, and integer-overflow bugs
 - **Locations:** `engine/main.mbt:5, 116, 501-509, 809-870, 1081-1087, 1203-1205, 1408-1433, 1618-1626, 2070-2084` — C ref: `.repos/make/src/main.c:899-900, 1827-1851, 2191-2231, 3283-3330, 3590-3606`, `.repos/make/src/getopt.c:739-740`
 - **Evidence / Repro:**
   1. `-j ""` is silently accepted as unlimited `-j` (`main.mbt:1410` checks `next_s.length() > 0`):
@@ -245,14 +248,14 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   - `# 92 implicit rules, 5 terminal.` omits the percentage `(5.4%)` (`rule.mbt:503`).
 - **Suggested Fix:** Implement calendar date formatting in `file_timestamp_sprintf()`, port `print_variable()` / `print_file_variables()` / `print_dir_data_base()` / `hash_print_stats()`, fix section order in `dump_database()`, and add terminal percentage formatting in `rule.mbt:503`.
 
-#### P1-11 `[fidelity]` `[wasm]` `os_resolve_path("")` maps `""` to CWD, and `os_chdir_logical` rejects execute-only (`0111`) directories
+#### P1-11 `[fidelity]` `[wasm]` **FIXED** (commit `7384f37`; test: `engine/os_test.mbt` `"os: empty path guards and execute-only chdir (P1-11)"`) — `os_resolve_path("")` maps `""` to CWD, and `os_chdir_logical` rejects execute-only (`0111`) directories
 - **Locations:** `engine/os.mbt:57-60`, `engine/os.mbt:720-726` — C ref: `.repos/make/src/main.c:1778`
 - **Evidence / Repro:**
   1. `os_resolve_path("")` returns `os_get_cwd()`, so `os_path_exists("")`, `os_is_dir("")`, `os_stat_mtime("")`, and `os_read_dir("")` all succeed on CWD instead of failing with `ENOENT`.
   2. `os_chdir_logical` opens the directory with `@afs.opendir(resolved)`, which requires read (`+r`) permission; POSIX `chdir(2)` only requires search (`+x`). Running `scripts/wasm/make -C exec_only -f Makefile` on a mode `0111` directory fails with `make: *** exec_only: Permission denied.  Stop.` whereas POSIX `chdir` succeeds.
 - **Suggested Fix:** Return `""` unchanged in `os_resolve_path("")` (and guard helpers for empty paths); verify directory existence and searchability via `@afs.kind(resolved) == Directory` + `@afs.can_execute(resolved)` (or statting `resolved + "/."`) instead of `@afs.opendir`.
 
-#### P1-12 `[fidelity]` Backslash-escaped leading dot rejected in `fnmatch_component`, and UTF-8 archive member names corrupted in `arscan.mbt`
+#### P1-12 `[fidelity]` **FIXED** (commits `7384f37`, `1bb21c0`; tests: `engine/os_test.mbt` `"wildcard: Makefile HOME tilde expansion and escaped leading dot (P0-4, P1-12)"`, `engine/ar_test.mbt`) — Backslash-escaped leading dot rejected in `fnmatch_component`, and UTF-8 archive member names corrupted in `arscan.mbt`
 - **Locations:** `engine/dir.mbt:239-249`, `engine/arscan.mbt:51-77` — C ref: GNU `fnmatch(..., FNM_PERIOD)`, `.repos/make/src/arscan.c:672-736`
 - **Evidence / Repro:**
   1. `dir.mbt:243-246` rejects `pattern[0] != '.'` when `name[0] == '.'`, breaking `\.` escapes:
@@ -265,7 +268,7 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   2. `arscan.mbt:60, 73` converts each raw header byte via `b.unsafe_to_char()` (Latin-1 widening), corrupting non-ASCII UTF-8 archive member names and breaking `ar_name_equal` / `ar_glob`.
 - **Suggested Fix:** Allow `pattern[0] == '.' || (plen >= 2 && pattern[0] == '\\' && pattern[1] == '.')` in `dir.mbt:244`; decode archive member names as UTF-8 bytes in `arscan.mbt`.
 
-#### P1-13 `[fidelity]` Platform & message parity issues (`signame.mbt`, `MAKE_TERMOUT`/`MAKE_TERMERR`, `delete_target`, `format_skew_seconds`)
+#### P1-13 `[fidelity]` **FIXED** (commit `d24115a`; test: `engine/os_test.mbt` `"parity: format_printf_g, format_skew_seconds, parse/format_load_double, signame (P1-9, P1-13)"`) — Platform & message parity issues (`signame.mbt`, `MAKE_TERMOUT`/`MAKE_TERMERR`, `delete_target`, `format_skew_seconds`)
 - **Locations:** `engine/signame.mbt:5-40`, `engine/main.mbt:1999`, `engine/commands.mbt:370, 375`, `engine/remake.mbt:1212-1244`
 - **Evidence:**
   1. `signame.mbt` hardcodes Darwin/macOS signal numbers (`7 => "EMT trap"`, `10 => "Bus error"`, `12 => "Bad system call"`, `30 => "User defined signal 1"`). On Linux x86_64/arm64, 7 is `SIGBUS`, 10 is `SIGUSR1`, 12 is `SIGUSR2`, 17 is `SIGCHLD`, etc., so killed recipes on Linux print wrong signal names.

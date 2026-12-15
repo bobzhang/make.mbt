@@ -613,6 +613,8 @@ pub fn os_remove_file(String) -> Unit raise
 
 pub async fn os_remove_recursive(String) -> Unit nocancel
 
+pub fn os_reset_cwd() -> Unit
+
 pub fn os_resolve_path(String) -> String
 
 pub async fn os_run_process_collect(String, Array[String], Map[String, String], cwd? : String) -> (Int32, Bytes)

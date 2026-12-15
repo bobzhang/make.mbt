@@ -1914,7 +1914,7 @@ pub fn dump_database() -> String {
 /// Core CLI entry point (port of main() in main.c).
 /// Takes `argv0` and `cli_args` (excluding argv0 and `--mbt-argv0=`).
 pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit {
-  reset_os_globals()
+  os_reset_cwd()
   reset_misc_globals()
   reset_output_globals()
   warn_init()
