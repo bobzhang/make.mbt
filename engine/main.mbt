@@ -1899,14 +1899,22 @@ pub async fn finalize_database() -> Unit {
 }
 
 ///|
-/// Dump the entire Make database (variables, files, implicit rules, VPATH)
-/// as a formatted string (for debugging and unit tests).
+/// C: strcache_print_stats() in strcache.c (MoonBit uses native immutable Strings).
+pub fn format_strcache_stats(prefix : String) -> String {
+  "\n\{prefix} No strcache buffers\n"
+}
+
+///|
+/// Dump the entire Make database in GNU Make's exact section order
+/// (variables, directories, implicit rules, files, VPATH, strcache).
 pub fn dump_database() -> String {
   let sb = StringBuilder()
   sb.write_string(format_variable_data_base())
-  sb.write_string(format_file_data_base())
+  sb.write_string(format_dir_data_base())
   sb.write_string(format_rule_data_base())
+  sb.write_string(format_file_data_base())
   sb.write_string(format_vpath_data_base())
+  sb.write_string(format_strcache_stats("#"))
   sb.to_string()
 }
 

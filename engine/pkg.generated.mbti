@@ -371,7 +371,13 @@ pub fn fold_newlines(String, Bool) -> String
 
 pub fn format_commands(Commands) -> String
 
+pub fn format_dir_data_base() -> String
+
 pub fn format_file_data_base() -> String
+
+pub fn format_file_variables(StringBuilder, File) -> Unit
+
+pub fn format_hash_stats(Int32, Int32, Int32, Int64, Int64) -> String
 
 pub fn format_load_double(Double) -> String
 
@@ -382,6 +388,10 @@ pub fn format_printf_g(Double, Int32) -> String
 pub fn format_rule_data_base() -> String
 
 pub fn format_skew_seconds(Double) -> String
+
+pub fn format_strcache_stats(String) -> String
+
+pub fn format_target_variables(StringBuilder, File) -> Unit
 
 pub fn format_variable_data_base() -> String
 
@@ -567,6 +577,8 @@ pub fn os_file_kind(String, follow_symlink? : Bool) -> @moonbitlang/x/fs.FileKin
 
 pub async fn os_file_kind_result(String, follow_symlink? : Bool) -> Result[@moonbitlang/core/async/fs.FileKind?, String]
 
+pub fn os_format_epoch_local(Int64) -> String?
+
 pub fn os_get_cwd() -> String
 
 pub fn os_get_env_var(String) -> String?
@@ -702,6 +714,8 @@ pub async fn print_commands(Commands) -> Unit
 pub async fn print_data_base() -> Unit
 
 pub let print_data_base_flag : @ref.Ref[Bool]
+
+pub async fn print_dir_data_base() -> Unit
 
 pub let print_directory_flag : @ref.Ref[Int32]
 
@@ -1112,6 +1126,7 @@ pub struct StringHashTable[V] {
   // private fields
 }
 pub fn[V] StringHashTable::clear(Self[V]) -> Unit
+pub fn[V] StringHashTable::format_stats(Self[V]) -> String
 pub fn[V] StringHashTable::get(Self[V], String) -> V?
 pub fn[V] StringHashTable::length(Self[V]) -> Int32
 pub fn[V] StringHashTable::new(Int32) -> Self[V]

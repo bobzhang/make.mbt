@@ -1394,51 +1394,150 @@ pub async fn import_env_variables(env_map : Map[String, String]) -> Unit {
 }
 
 ///|
-/// Format global and pattern-specific variables for dump_database() / -p.
-pub fn format_variable_data_base() -> String {
-  let sb = StringBuilder()
-  sb.write_string("\n# Variables\n")
+/// C: print_variable() in variable.c
+fn format_variable(sb : StringBuilder, v : Variable, prefix : String) -> Unit {
+  let origin = match v.origin {
+    OAutomatic => "automatic"
+    ODefault => "default"
+    OEnv => "environment"
+    OFile => "makefile"
+    OEnvOverride => "environment under -e"
+    OCommand => "command line"
+    OOverride => "'override' directive"
+    OInvalid => "invalid"
+  }
+  sb.write_string("# ")
+  sb.write_string(origin)
+  if v.private_var {
+    sb.write_string(" private")
+  }
+  match v.fileinfo {
+    Some(fi) =>
+      match fi.filenm {
+        Some(nm) =>
+          sb.write_string(" (from '\{nm}', line \{fi.lineno + fi.offset})")
+        None => ()
+      }
+    None => ()
+  }
+  sb.write_char('\n')
+  sb.write_string(prefix)
+  // Is this a 'define'?
+  if v.recursive && v.value.contains("\n") {
+    sb.write_string("define \{v.name}\n\{v.value}\nendef\n")
+  } else {
+    let op = if v.recursive { if v.append { "+" } else { "" } } else { ":" }
+    sb.write_string("\{v.name} \{op}= ")
+    let vlen = v.value.length()
+    let first_non_ws = next_token_idx(v.value, 0)
+    if first_non_ws > 0 && first_non_ws == vlen {
+      // All whitespace.
+      sb.write_string("$(subst ,,\{v.value})")
+    } else if v.recursive {
+      sb.write_string(v.value)
+    } else {
+      // Double up dollar signs for simple variables.
+      let mut seg_start = 0
+      for i = 0; i < vlen; i = i + 1 {
+        if v.value[i] == '$' {
+          if i > seg_start {
+            sb.write_substring(v.value, seg_start, i - seg_start)
+          }
+          sb.write_string("$$")
+          seg_start = i + 1
+        }
+      }
+      if seg_start < vlen {
+        sb.write_substring(v.value, seg_start, vlen - seg_start)
+      }
+    }
+    sb.write_char('\n')
+  }
+}
+
+///|
+/// C: print_variable_set() in variable.c
+fn format_variable_set(
+  sb : StringBuilder,
+  set : VariableSet,
+  prefix : String,
+  pauto : Bool,
+) -> Unit {
   let keys : Array[String] = []
-  for k, _ in global_variable_set.val.table {
+  for k, _ in set.table {
     keys.push(k)
   }
   keys.sort_by(alpha_compare)
   for k in keys {
-    match global_variable_set.val.table.get(k) {
-      Some(v) => {
-        let orig = match v.origin {
-          ODefault => "default"
-          OEnv => "environment"
-          OFile => "makefile"
-          OEnvOverride => "environment under -e"
-          OCommand => "command line"
-          OOverride => "'override' directive"
-          OAutomatic => "automatic"
-          OInvalid => "invalid"
+    match set.table.get(k) {
+      Some(v) =>
+        if !pauto || v.origin == OAutomatic {
+          format_variable(sb, v, prefix)
         }
-        sb.write_string("\n# \{orig}\n")
-        let op = if v.recursive { "=" } else { ":=" }
-        sb.write_string("\{v.name} \{op} \{v.value}\n")
-      }
       None => ()
     }
   }
-  if pattern_vars.val is Some(_) {
-    sb.write_string("\n# Pattern-specific Variable Values\n")
-    let mut cur = pattern_vars.val
-    while cur is Some(pv) {
-      let v = pv.variable
-      let op = if v.append {
-        "+="
-      } else if v.flavor == FSimple {
-        ":="
-      } else {
-        "="
+  let fill = set.table.length()
+  let min_sz = if pauto { 13 } else { 523 }
+  let sz = round_up_2(if fill > min_sz { fill } else { min_sz })
+  sb.write_string("# variable set hash-table stats:\n# ")
+  sb.write_string(format_hash_stats(fill, sz, 0, 0L, 0L))
+  sb.write_char('\n')
+}
+
+///|
+/// C: print_file_variables() in variable.c
+pub fn format_file_variables(sb : StringBuilder, f : File) -> Unit {
+  match f.vars.variables {
+    Some(vsl) => format_variable_set(sb, vsl.set, "# ", true)
+    None => ()
+  }
+}
+
+///|
+/// C: print_target_variables() in variable.c
+pub fn format_target_variables(sb : StringBuilder, f : File) -> Unit {
+  match f.vars.variables {
+    Some(vsl) => {
+      let prefix = "\{f.name}: "
+      let keys : Array[String] = []
+      for k, _ in vsl.set.table {
+        keys.push(k)
       }
-      let priv_str = if v.private_var { "private " } else { "" }
-      sb.write_string("\n\{pv.target}: \{priv_str}\{v.name} \{op} \{v.value}\n")
-      cur = pv.next
+      keys.sort_by(alpha_compare)
+      for k in keys {
+        match vsl.set.table.get(k) {
+          Some(v) =>
+            if v.origin != OAutomatic {
+              format_variable(sb, v, prefix)
+            }
+          None => ()
+        }
+      }
     }
+    None => ()
+  }
+}
+
+///|
+/// C: print_variable_data_base() formatter in variable.c.
+pub fn format_variable_data_base() -> String {
+  let sb = StringBuilder()
+  sb.write_string("\n# Variables\n\n")
+  format_variable_set(sb, global_variable_set.val, "", false)
+  sb.write_string("\n# Pattern-specific Variable Values\n")
+  let mut rules = 0
+  let mut cur = pattern_vars.val
+  while cur is Some(pv) {
+    rules += 1
+    sb.write_string("\n\{pv.target} :\n")
+    format_variable(sb, pv.variable, "# ")
+    cur = pv.next
+  }
+  if rules == 0 {
+    sb.write_string("\n# No pattern-specific variable values.\n")
+  } else {
+    sb.write_string("\n# \{rules} pattern-specific variable values")
   }
   sb.to_string()
 }

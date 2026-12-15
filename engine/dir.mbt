@@ -7,6 +7,7 @@ priv struct DirFile {
 
 ///|
 priv struct DirectoryContents {
+  id : Int32
   counter : UInt64
   mut readable : Bool
   dirfiles : Map[String, DirFile]
@@ -23,9 +24,13 @@ priv struct Directory {
 let directories_cache : Map[String, Directory] = Map([])
 
 ///|
+let next_dir_contents_id : Ref[Int32] = { val: 1, }
+
+///|
 /// C: hash_init_directories() / reset for tests
 pub fn reset_dir_globals() -> Unit {
   directories_cache.clear()
+  next_dir_contents_id.val = 1
 }
 
 ///|
@@ -34,7 +39,10 @@ fn load_directory_contents(dir_name : String) -> DirectoryContents? {
   if !os_is_dir(dir_name) {
     return None
   }
+  let id = next_dir_contents_id.val
+  next_dir_contents_id.val += 1
   let dc : DirectoryContents = {
+    id,
     counter: command_count.val,
     readable: false,
     dirfiles: Map([]),
@@ -139,7 +147,10 @@ pub fn file_impossible(filename : String) -> Unit {
   let dc = match dir.contents {
     Some(c) => c
     None => {
+      let id = next_dir_contents_id.val
+      next_dir_contents_id.val += 1
       let c : DirectoryContents = {
+        id,
         counter: command_count.val,
         readable: false,
         dirfiles: Map([]),
@@ -530,4 +541,71 @@ fn join_glob_path(base : String, entry : String) -> String {
   } else {
     base + "/" + entry
   }
+}
+
+///|
+/// C: print_dir_data_base() formatter in dir.c.
+pub fn format_dir_data_base() -> String {
+  let sb = StringBuilder()
+  sb.write_string("\n# Directories\n\n")
+  let mut files = 0
+  let mut impossible = 0
+  for _, dir in directories_cache {
+    match dir.contents {
+      None => sb.write_string("# \{dir.name}: could not be stat'd.\n")
+      Some(dc) =>
+        if !dc.readable {
+          sb.write_string(
+            "# \{dir.name} (device 0, inode \{dc.id}): could not be opened.\n",
+          )
+        } else {
+          let mut f = 0
+          let mut im = 0
+          for _, df in dc.dirfiles {
+            if df.impossible {
+              im += 1
+            } else {
+              f += 1
+            }
+          }
+          sb.write_string("# \{dir.name} (device 0, inode \{dc.id}): ")
+          if f == 0 {
+            sb.write_string("No")
+          } else {
+            sb.write_string("\{f}")
+          }
+          sb.write_string(" files, ")
+          if im == 0 {
+            sb.write_string("no")
+          } else {
+            sb.write_string("\{im}")
+          }
+          sb.write_string(" impossibilities.\n")
+          files += f
+          impossible += im
+        }
+    }
+  }
+  sb.write_string("\n# ")
+  if files == 0 {
+    sb.write_string("No")
+  } else {
+    sb.write_string("\{files}")
+  }
+  sb.write_string(" files, ")
+  if impossible == 0 {
+    sb.write_string("no")
+  } else {
+    sb.write_string("\{impossible}")
+  }
+  sb.write_string(
+    " impossibilities in \{directories_cache.length()} directories.\n",
+  )
+  sb.to_string()
+}
+
+///|
+/// C: print_dir_data_base() in dir.c.
+pub async fn print_dir_data_base() -> Unit {
+  outputs(false, format_dir_data_base())
 }

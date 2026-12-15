@@ -1,5 +1,6 @@
 import {
   "moonbitlang/x/fs" @xfs,
+  "moonbitlang/x/time",
   "moonbitlang/core/env",
   "moonbitlang/core/async",
   "moonbitlang/core/async/aqueue",

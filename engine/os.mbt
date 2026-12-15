@@ -13,6 +13,10 @@ let stdout_capture : Ref[StringBuilder?] = { val: None, }
 let stderr_capture : Ref[StringBuilder?] = { val: None, }
 
 ///|
+/// Cached timezone for `os_format_epoch_local` (keyed by TZ env var value).
+let cached_local_zone : Ref[(String?, @time.Zone)?] = { val: None, }
+
+///|
 /// Initialize logical cwd from the host process current directory.
 pub fn os_init_cwd() -> Unit {
   if logical_cwd.val.length() == 0 {
@@ -1321,10 +1325,100 @@ pub fn os_reset_cwd() -> Unit {
 }
 
 ///|
+fn pad_zero_int(v : Int32, width : Int32) -> String {
+  let neg = v < 0
+  let s = if neg { (-v).to_string() } else { v.to_string() }
+  if s.length() >= width {
+    if neg {
+      "-" + s
+    } else {
+      s
+    }
+  } else {
+    let sb = StringBuilder(capacity=width + 1)
+    if neg {
+      sb.write_char('-')
+    }
+    for _i = 0; _i < width - s.length(); _i = _i + 1 {
+      sb.write_char('0')
+    }
+    sb.write_string(s)
+    sb.to_string()
+  }
+}
+
+///|
+fn load_tzif_zone(id : String, path : String) -> @time.Zone? {
+  let bytes = @xfs.read_file_to_bytes(path) catch { _ => return None }
+  let z = @time.Zone::from_tzif(id, bytes[:]) catch { _ => return None }
+  Some(z)
+}
+
+///|
+fn resolve_local_zone() -> @time.Zone {
+  let tz_env = os_get_env_var("TZ")
+  match cached_local_zone.val {
+    Some((cached_tz, z)) if cached_tz == tz_env => return z
+    _ => ()
+  }
+  let resolved : @time.Zone = match tz_env {
+    Some(raw) if raw.length() > 0 => {
+      let tz = if raw[0] == ':' { raw[1:].to_owned() } else { raw }
+      if tz == "UTC" || tz == "UTC0" || tz == "GMT" || tz == "GMT0" || tz == "Z" {
+        @time.utc_zone
+      } else if tz.length() > 0 && tz[0] == '/' {
+        match load_tzif_zone(tz, tz) {
+          Some(z) => z
+          None => @time.utc_zone
+        }
+      } else {
+        match load_tzif_zone(tz, "/usr/share/zoneinfo/" + tz) {
+          Some(z) => z
+          None =>
+            match load_tzif_zone(tz, "/var/db/timezone/zoneinfo/" + tz) {
+              Some(z) => z
+              None => @time.utc_zone
+            }
+        }
+      }
+    }
+    _ => {
+      let native_z : @time.Zone? = Some(@time.local_zone()) catch { _ => None }
+      match native_z {
+        Some(z) => z
+        None =>
+          match load_tzif_zone("local", "/etc/localtime") {
+            Some(z) => z
+            None => @time.utc_zone
+          }
+      }
+    }
+  }
+  cached_local_zone.val = Some((tz_env, resolved))
+  resolved
+}
+
+///|
+/// Format Unix epoch seconds as `YYYY-MM-DD HH:MM:SS` in local time (falling back to UTC).
+/// Returns None if the timestamp is outside representable civil range (matches C `localtime` == NULL).
+pub fn os_format_epoch_local(sec : Int64) -> String? {
+  let zone = resolve_local_zone()
+  let zdt = @time.unix(sec, nanosecond=0, zone~) catch { _ => return None }
+  let y = pad_zero_int(zdt.year(), 4)
+  let mo = pad_zero_int(zdt.month(), 2)
+  let d = pad_zero_int(zdt.day(), 2)
+  let h = pad_zero_int(zdt.hour(), 2)
+  let mi = pad_zero_int(zdt.minute(), 2)
+  let s = pad_zero_int(zdt.second(), 2)
+  Some("\{y}-\{mo}-\{d} \{h}:\{mi}:\{s}")
+}
+
+///|
 /// Reset OS module state (for unit tests).
 pub fn reset_os_globals() -> Unit {
   logical_cwd.val = ""
   os_init_cwd()
   stdout_capture.val = None
   stderr_capture.val = None
+  cached_local_zone.val = None
 }

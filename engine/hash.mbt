@@ -107,7 +107,96 @@ fn sum_up_to_nul(
 
 ///|
 /// C: jhash_string() in hash.c (little-endian).
+/// Fast path hashes ASCII strings directly from UTF-16 code units without allocating Bytes.
 pub fn jhash_string(s : String) -> UInt32 {
+  let slen = s.length()
+  let mut ascii = true
+  for i = 0; i < slen; i = i + 1 {
+    if s[i].to_int() >= 0x80 || s[i].to_int() == 0 {
+      ascii = false
+      break
+    }
+  }
+  if ascii {
+    let mut a = JHASH_INITVAL
+    let mut b = JHASH_INITVAL
+    let mut c = JHASH_INITVAL
+    let mut k = 0
+    while true {
+      let rem1 = slen - k
+      if rem1 >= 4 {
+        let v = s[k].to_uint() |
+          (s[k + 1].to_uint() << 8) |
+          (s[k + 2].to_uint() << 16) |
+          (s[k + 3].to_uint() << 24)
+        a = a + v
+        k += 4
+      } else {
+        let mut v = 0U
+        if rem1 >= 1 {
+          v = v | s[k].to_uint()
+        }
+        if rem1 >= 2 {
+          v = v | (s[k + 1].to_uint() << 8)
+        }
+        if rem1 >= 3 {
+          v = v | (s[k + 2].to_uint() << 16)
+        }
+        a = a + v
+        break
+      }
+      let rem2 = slen - k
+      if rem2 >= 4 {
+        let v = s[k].to_uint() |
+          (s[k + 1].to_uint() << 8) |
+          (s[k + 2].to_uint() << 16) |
+          (s[k + 3].to_uint() << 24)
+        b = b + v
+        k += 4
+      } else {
+        let mut v = 0U
+        if rem2 >= 1 {
+          v = v | s[k].to_uint()
+        }
+        if rem2 >= 2 {
+          v = v | (s[k + 1].to_uint() << 8)
+        }
+        if rem2 >= 3 {
+          v = v | (s[k + 2].to_uint() << 16)
+        }
+        b = b + v
+        break
+      }
+      let rem3 = slen - k
+      if rem3 >= 4 {
+        let v = s[k].to_uint() |
+          (s[k + 1].to_uint() << 8) |
+          (s[k + 2].to_uint() << 16) |
+          (s[k + 3].to_uint() << 24)
+        c = c + v
+        k += 4
+      } else {
+        let mut v = 0U
+        if rem3 >= 1 {
+          v = v | s[k].to_uint()
+        }
+        if rem3 >= 2 {
+          v = v | (s[k + 1].to_uint() << 8)
+        }
+        if rem3 >= 3 {
+          v = v | (s[k + 2].to_uint() << 16)
+        }
+        c = c + v
+        break
+      }
+      let (am, bm, cm) = jhash_mix(a, b, c)
+      a = am
+      b = bm
+      c = cm
+    }
+    let (_, _, cf) = jhash_final(a, b, c)
+    return cf + k.reinterpret_as_uint()
+  }
   let bytes = os_string_to_bytes(s)
   let len = bytes.length()
   let mut a = JHASH_INITVAL
@@ -169,6 +258,9 @@ pub struct StringHashTable[V] {
   priv mut capacity : Int32
   priv mut fill : Int32
   priv mut empty_slots : Int32
+  priv mut rehashes : Int32
+  priv mut collisions : Int64
+  priv mut lookups : Int64
   priv init_size : Int32
 }
 
@@ -182,6 +274,9 @@ pub fn[V] StringHashTable::new(initial_size : Int32) -> StringHashTable[V] {
     capacity: sz - sz / 16,
     fill: 0,
     empty_slots: sz,
+    rehashes: 0,
+    collisions: 0L,
+    lookups: 0L,
     init_size: initial_size,
   }
 }
@@ -196,13 +291,19 @@ fn[V] StringHashTable::find_slot(
   let mut hash_2 : UInt32 = 0U
   let mut hash_1 : UInt32 = jhash_string(key)
   let mask = (self.size - 1).reinterpret_as_uint()
+  self.lookups += 1L
   while true {
     hash_1 = hash_1 & mask
     let idx = hash_1.reinterpret_as_int()
     match self.vec[idx] {
       Empty => return if deleted_slot >= 0 { deleted_slot } else { idx }
       Deleted => if deleted_slot < 0 { deleted_slot = idx }
-      Occupied(k, _) => if k == key { return idx }
+      Occupied(k, _) => {
+        if k == key {
+          return idx
+        }
+        self.collisions += 1L
+      }
     }
     if hash_2 == 0U {
       // STRING_HASH_2 is 0, so (0 | 1) == 1.
@@ -222,6 +323,7 @@ fn[V] StringHashTable::rehash(self : StringHashTable[V]) -> Unit {
     self.size = self.size * 2
     self.capacity = self.size - (self.size >> 4)
   }
+  self.rehashes += 1
   self.vec = Array::make(self.size, Empty)
   for i = 0; i < old_size; i = i + 1 {
     match old_vec[i] {
@@ -292,6 +394,48 @@ pub fn[V] StringHashTable::clear(self : StringHashTable[V]) -> Unit {
   self.capacity = sz - sz / 16
   self.fill = 0
   self.empty_slots = sz
+  self.rehashes = 0
+  self.collisions = 0L
+  self.lookups = 0L
+}
+
+///|
+fn round_pct_int(num : Int64, den : Int64) -> Int64 {
+  if den <= 0L {
+    return 0L
+  }
+  let pct = 100.0 * num.to_double() / den.to_double()
+  (pct + 0.5).to_int64()
+}
+
+///|
+/// Format hash table stats matching C: hash_print_stats() in hash.c.
+pub fn format_hash_stats(
+  fill : Int32,
+  size : Int32,
+  rehashes : Int32,
+  collisions : Int64,
+  lookups : Int64,
+) -> String {
+  let load_pct = round_pct_int(fill.to_int64(), size.to_int64())
+  let coll_pct = if lookups > 0L {
+    round_pct_int(collisions, lookups)
+  } else {
+    0L
+  }
+  "Load=\{fill}/\{size}=\{load_pct}%, Rehash=\{rehashes}, Collisions=\{collisions}/\{lookups}=\{coll_pct}%"
+}
+
+///|
+/// C: hash_print_stats() in hash.c
+pub fn[V] StringHashTable::format_stats(self : StringHashTable[V]) -> String {
+  format_hash_stats(
+    self.fill,
+    self.size,
+    self.rehashes,
+    self.collisions,
+    self.lookups,
+  )
 }
 
 ///|

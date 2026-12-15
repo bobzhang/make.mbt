@@ -1121,8 +1121,16 @@ pub async fn file_timestamp_now() -> (UInt64, Int32) {
 pub fn file_timestamp_sprintf(ts : UInt64) -> String {
   let s = file_timestamp_s(ts)
   let ns = file_timestamp_ns(ts)
-  if ns == 0 {
+  let base = if s <= 0x7FFF_FFFF_FFFF_FFFFUL {
+    match os_format_epoch_local(s.reinterpret_as_int64()) {
+      Some(dt) => dt
+      None => "\{s}"
+    }
+  } else {
     "\{s}"
+  }
+  if ns == 0 {
+    base
   } else {
     let mut frac = "\{ns}"
     while frac.length() < 9 {
@@ -1133,9 +1141,9 @@ pub fn file_timestamp_sprintf(ts : UInt64) -> String {
       end -= 1
     }
     if end == 0 {
-      "\{s}"
+      base
     } else {
-      "\{s}." + str_slice(frac, 0, end)
+      "\{base}." + str_slice(frac, 0, end)
     }
   }
 }
@@ -1227,34 +1235,8 @@ fn format_single_file(sb : StringBuilder, f : File) -> Unit {
     None => ()
   }
   // Target-specific variables.
-  match f.vars.variables {
-    Some(vsl) => {
-      let keys : Array[String] = []
-      for k, _ in vsl.set.table {
-        keys.push(k)
-      }
-      keys.sort_by(alpha_compare)
-      for k in keys {
-        match vsl.set.table.get(k) {
-          Some(v) =>
-            if v.per_target {
-              let priv_str = if v.private_var { "private " } else { "" }
-              let op = if v.append {
-                "+="
-              } else if v.recursive {
-                "="
-              } else {
-                ":="
-              }
-              sb.write_string(
-                "\{f.name}: \{priv_str}\{v.name} \{op} \{v.value}\n",
-              )
-            }
-          None => ()
-        }
-      }
-    }
-    None => ()
+  if f.vars.variables is Some(_) {
+    format_target_variables(sb, f)
   }
   if !f.is_target {
     sb.write_string("# Not a target:\n")
@@ -1323,6 +1305,22 @@ fn format_single_file(sb : StringBuilder, f : File) -> Unit {
   } else {
     sb.write_string("#  File has not been updated.\n")
   }
+  match f.command_state {
+    CsRunning =>
+      sb.write_string("#  Recipe currently running (THIS IS A BUG).\n")
+    CsDepsRunning =>
+      sb.write_string("#  Dependencies recipe running (THIS IS A BUG).\n")
+    CsNotStarted | CsFinished =>
+      match f.update_status {
+        UsNone => ()
+        UsSuccess => sb.write_string("#  Successfully updated.\n")
+        UsQuestion => sb.write_string("#  Needs to be updated (-q is set).\n")
+        UsFailed => sb.write_string("#  Failed to be updated.\n")
+      }
+  }
+  if f.vars.variables is Some(_) {
+    format_file_variables(sb, f)
+  }
   match f.cmds {
     Some(c) => sb.write_string(format_commands(c))
     None => ()
@@ -1338,10 +1336,11 @@ fn format_single_file(sb : StringBuilder, f : File) -> Unit {
 pub fn format_file_data_base() -> String {
   let sb = StringBuilder()
   sb.write_string("\n# Files\n")
-  let sorted = get_all_files_sorted()
-  for f in sorted {
+  for f in files_table.values_in_hash_order() {
     format_single_file(sb, f)
   }
+  sb.write_string("\n# files hash-table stats:\n# ")
+  sb.write_string(files_table.format_stats())
   sb.to_string()
 }
 

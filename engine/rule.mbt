@@ -500,7 +500,12 @@ pub fn format_rule_data_base() -> String {
   if rules == 0 {
     sb.write_string("\n# No implicit rules.\n")
   } else {
-    sb.write_string("\n# \{rules} implicit rules, \{terminal} terminal.\n")
+    let pct10 = (terminal.to_double() / rules.to_double() * 1000.0 + 0.5).to_int()
+    let whole = pct10 / 10
+    let frac = pct10 % 10
+    sb.write_string(
+      "\n# \{rules} implicit rules, \{terminal} (\{whole}.\{frac}%) terminal.",
+    )
   }
   sb.to_string()
 }
