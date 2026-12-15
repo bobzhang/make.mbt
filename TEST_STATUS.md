@@ -4,8 +4,8 @@
 
 - `moon check --target wasm`: OK (0 warnings, 0 errors)
 - `moon check --target native`: OK (0 warnings, 0 errors)
-- `moon test --target wasm`: **52 / 52 passed** (0 failed)
-- `moon test --target native`: **52 / 52 passed** (0 failed)
+- `moon test --target wasm`: **59 / 59 passed** (0 failed)
+- `moon test --target native`: **59 / 59 passed** (0 failed)
 - `moon build --release --target wasm cmd/make`: OK
 - `moon build --release --target native cmd/make`: OK
 
@@ -18,13 +18,29 @@ Unit test suites:
 - `engine/read_test.mbt` (9 tests)
 - `engine/ar_test.mbt` (1 test covering Unix/SysV, GNU `//`, BSD `#1/LEN` archives, UTF-8 member names, `ar_glob`, `string_glob`, `ar_touch`, `ar_name_equal`)
 - `engine/os_test.mbt` (11 tests covering surrogateescape codec, empty/0111 paths, relative `TMPDIR`, `$(wildcard)` Make `HOME` & `\.`, `$(shell)` fast/slow/`ENOEXEC`, `.ONESHELL` echo, `format_printf_g`/`format_skew_seconds`/load average/`signame`, `-L` `ELOOP` stat error, `-include` `EMFILE` fatal, `-O` temp files, `.DEFAULT_GOAL` glob, `.DELETE_ON_ERROR` `pid<0`, CLI validation, symlinked wrapper)
+- `engine/p1_p2_test.mbt` (7 tests covering P1-10 `file_timestamp_sprintf` & `make -p` database sections/escaping/define/stats/order, P1-14 `jhash_string` ASCII fast path / lazy `find_map_unquote_token` / positional `ar_scan`, P1-15 iterative `fnmatch` + `FNM_PATHNAME` + POSIX character classes, P2-1 `(dev, ino)` directory cache deduplication, P2-2..P2-5 `output_set` / unmatched parens / `parse_numeric` overflow-first / `--debug=b,v` lines / `reset_variable_globals(init_defaults~)`)
 
-## Stress Regression Tests (`wasm` & `native`)
+## Stress & Performance Regression Tests (`wasm` & `native`)
 
 - `tests/stress/deep_chain.sh scripts/wasm/make`: **PASS** (10,000-deep dependency chain)
 - `tests/stress/deep_call.sh scripts/wasm/make`: **PASS** (3,000-deep recursive `$(call)`)
+- `tests/stress/perf.sh scripts/wasm/make 1.2`: **PASS** (5,000-target no-op rebuild **1.012s ≤ 1.20s**)
 - `tests/stress/deep_chain.sh scripts/native/make`: **PASS** (10,000-deep dependency chain)
 - `tests/stress/deep_call.sh scripts/native/make`: **PASS** (3,000-deep recursive `$(call)`)
+- `tests/stress/perf.sh scripts/native/make 1.0`: **PASS** (5,000-target no-op rebuild **0.325s ≤ 1.00s**)
+
+### Performance Benchmarks (Before vs After P1-14 / P1-15)
+
+| Benchmark (`tests/stress/perf.sh`) | `wasm` Before | `wasm` After | Speedup (`wasm`) | `native` Before | `native` After | Speedup (`native`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **5,000-target no-op rebuild** | 2.932s (2.718s in review) | **1.012s** | **2.9×** | 1.052s (0.855s in review) | **0.325s** | **3.2×** |
+| **5,000-target `-B -n` dry-run** | 3.104s (2.948s in review) | **1.225s** | **2.5×** | 1.178s (0.978s in review) | **0.454s** | **2.6×** |
+| `V15` (4,000 targets on 1 rule) | 0.484s | **0.170s** | **2.8×** | — | **0.030s** | — |
+| `S7` (5,000 separate dep lines) | 0.516s | **0.292s** | **1.8×** | 0.213s | **0.060s** | **3.6×** |
+| `V14` (4,000×4,000 `$(filter-out)`) | 0.193s | **0.155s** | **1.2×** | — | **0.025s** | — |
+| `V16` (`--shuffle=1` 4,000 goals) | 0.433s | **0.244s** | **1.8×** | 0.116s | **0.057s** | **2.0×** |
+| `S6` (2,000 pattern-specific vars) | — | **0.183s** | — | — | **0.029s** | — |
+| `fnmatch` (`*a*a*a*a*a*a*a*a*b` on 36 `a`s+`c`) | 0.959s | **0.156s** | **6.1×** | — | **0.026s** | — |
 
 ## GNU Make Perl Test Suite (`wasm` & `native`)
 

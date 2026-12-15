@@ -237,7 +237,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   5. `parse_load_double` / `format_load_double` (`main.mbt:829-870`) ignore scientific notation (`-l 1e2` parses as `1.0`, `-l 5e-1` as `5.0`) and diverge from C `%g`.
 - **Suggested Fix:** Change `arg_job_slots` to `Ref[UInt32?]` formatted with `UInt32::to_string()`; set `all_digits = true` at `main.mbt:1410`; validate `jobserver_style`, `sync_mutex`, and `jobserver_auth` formats; print `arg` in `main.mbt:1204`; add `[eE][+-]?[0-9]+` parsing and `%g` formatting for `-l`.
 
-#### P1-10 `[fidelity]` `make -p` (`print_data_base`) diverges broadly from GNU Make
+#### P1-10 `[fidelity]` **FIXED** (commit `9a06972`; tests: `engine/p1_p2_test.mbt` `"p1-10: file_timestamp_sprintf..."`, `"p1-10: make -p database sections..."`) — `make -p` (`print_data_base`) diverges broadly from GNU Make
+- **Resolution note:** Ported `file_timestamp_sprintf` using local timezone via `moonbitlang/x/time` (`TZ` / `@time.local_zone()` / `/etc/localtime` TZif, falling back to UTC), `format_variable` (`define`/`endef`, `$$` escaping, `$(subst ,,...)` for whitespace-only values, `private`, `(from '...', line N)`, recursive `+=`), `format_variable_set` + `format_file_variables` + `format_target_variables`, `format_dir_data_base`, `StringHashTable::format_stats`, `format_strcache_stats`, rule terminal percentage `(%.1f%)`, `# Files` `command_state`/`update_status` + hash-table iteration order, and exact C section order (`Variables -> Directories -> Implicit Rules -> Files -> VPATH -> strcache`). Because `@xfs.FileIdentity` does not expose numeric `(dev, ino)`, `# Directories` prints deterministic synthetic inode IDs sharing the same ID across deduplicated aliases (documented in `PORTING_STATUS.md`).
 - **Locations:** `engine/file.mbt:1121-1141, 1321-1346`, `engine/variable.mbt:1339-1385`, `engine/main.mbt:647-660, 1840-1847`, `engine/rule.mbt:503`, `engine/dir.mbt` — C ref: `.repos/make/src/{file,variable,main,rule,dir}.c`
 - **Evidence / Repro:**
   Running `scripts/wasm/make -p -n` on a Makefile with `SIMPLE := a$$b` and multiline `define ML` reveals:
@@ -277,7 +278,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   4. `format_skew_seconds` (`remake.mbt:1212-1244`) rounds `< 1.0` to fixed hundredths (`0.0045` → `"0"`, `0.056` → `"0.06"`, `99.6` → `"100"`) instead of C's `%.2g` (`"0.0045"`, `"0.056"`, `"1e+02"`).
 - **Suggested Fix:** Make `signame.mbt` OS-aware (or bind `strsignal`); add TTY detection for `MAKE_TERMOUT`/`MAKE_TERMERR`; lowercase `archive` in `commands.mbt:370, 375`; implement true 2-sig-fig `%g` formatting in `format_skew_seconds`.
 
-#### P1-14 `[perf]` Hot-loop allocations make 5,000-target builds ~16× slower than C on wasm
+#### P1-14 `[perf]` **FIXED** (commits `9a06972`, `8650efd`; tests: `engine/p1_p2_test.mbt`, `tests/stress/perf.sh`) — Hot-loop allocations make 5,000-target builds ~16× slower than C on wasm
+- **Resolution note:** Guarded all `dbs_print`/`db_print` calls with `if isdb(...)`, made `pattern_search_collect_rules` synchronous with zero-allocation suffix-first/prefix matching + cached `Rule.has_slash` + deferred non-terminal `%` rules, added sync fast paths for plain pattern prerequisites (`dir_lookup_status`, `file_exists_p_nonar`, `ar_name_quick`, `os_stat_mtime_result` via `@xfs.mtime`), added ASCII fast path in `jhash_string`, deferred `StringBuilder` allocation in `find_map_unquote_token`, and switched `ar_scan` to positional `read_exact_at` via `OsRandFile`. 5,000-target no-op rebuild dropped from 2.932s → **1.012s** on wasm (2.9× faster, ≤ 1.2s target) and 1.052s → **0.325s** on native (3.2× faster).
 - **Locations:**
   - `engine/implicit.mbt:60-82, 138-142, 211-215, 261, 288-300, 494-704, 853-857` & `engine/remake.mbt:475-520` & `engine/output.mbt:69-83`
   - `engine/implicit.mbt:174-187`
@@ -292,7 +294,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   5. `ar_scan()` (`arscan.mbt:88`) reads the entire archive file into memory via `os_read_file_bytes` on every `ar_member_date` / `file_exists_p` call instead of seeking 60-byte headers with `read_at`.
 - **Suggested Fix:** Guard every `dbs_print` with `if isdb(...)` (or take a lazy `() -> String` and make it sync when possible); add zero-allocation `str_eq_at` / first-char check in `pattern_search`; ASCII fast-path `jhash_string` directly over UTF-16 code units; defer `StringBuilder` allocation in `find_map_unquote_token` until a backslash is seen; switch `ar_scan` to positional `read_at`.
 
-#### P1-15 `[perf]` Six super-linear algorithmic traps (`read.mbt`, `function.mbt`, `remake.mbt`, `variable.mbt`, `dir.mbt`)
+#### P1-15 `[perf]` **FIXED** (commit `8650efd`; tests: `engine/p1_p2_test.mbt`, `tests/stress/perf.sh`) — Six super-linear algorithmic traps (`read.mbt`, `function.mbt`, `remake.mbt`, `variable.mbt`, `dir.mbt`)
+- **Resolution note:** Replaced all 6 super-linear algorithms: `StringBuilder` target accumulation in `read.mbt` (`V15`: 0.484s → **0.170s** wasm), `File.deps_tail` $O(1)$ append (`S7`: 0.516s → **0.292s** wasm), `Map[String, Unit]` literal hash map in `$(filter)`/`$(filter-out)` (`V14`: 0.193s → **0.155s** wasm), `GoalDep.shuf_idx` $O(N)$ remapping (`V16`: 0.433s → **0.244s** wasm), `last_pattern_vars[256]` index in `create_pattern_var` (`S6`: **0.183s** wasm for 2,000 pat-vars), and iterative two-pointer $O(n \cdot m)$ `fnmatch_iter` (`fnmatch`: 0.959s → **0.156s** total wasm process time, < 1ms matching).
 - **Locations & Complexity:**
   1. `engine/read.mbt:1508-1546` — **$O(K^2)$ target-list parsing**: Re-copies accumulated `buf` up to 4× per target on rules with $K$ targets. Measured (`wasm`, minus ~115ms startup): $K=500$: 15ms → $K=1000$: 32ms → $K=2000$: 99ms → $K=4000$: **369ms** (C `make`: flat 11ms).
   2. `engine/read.mbt:1110-1127` — **$O(N^2)$ dep-list tail walk**: Appending `all: d0` ... `all: dN` walks the entire `f.deps` linked list on every line. Measured (`native`): $N=500$: 20ms → $N=1000$: 29ms → $N=2000$: 54ms → $N=5000$: **213ms** (`wasm`: 516ms).
@@ -306,12 +309,14 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
 
 ### P2 — Minor Edge Cases, Diagnostics, Code Quality & Maintainability
 
-#### P2-1 `[fidelity]` `[perf]` Directory cache lacks `(dev, ino)` deduplication and copies `dirfiles` on every glob
+#### P2-1 `[fidelity]` `[perf]` **FIXED** (commit `91ffc2f`; test: `engine/p1_p2_test.mbt` `"p2-1: directory cache deduplicates aliases by (dev, ino)"`) — Directory cache lacks `(dev, ino)` deduplication and copies `dirfiles` on every glob
+- **Resolution note:** Deduplicated `DirectoryContents` across aliases (`.`, `./`, `dir/`, symlinks) using `os_stat_identity` (`@xfs.FileIdentity` equality bucketed by mtime for $O(1)$ lookup) with in-place refresh on `command_count` invalidation, and iterated `dc.dirfiles` directly in `glob_pattern` (removing `dir_get_entries`).
 - **Locations:** `engine/dir.mbt:23, 59-83, 136-197, 513-528` (unused `engine/os.mbt:227` `os_stat_identity`) — C ref: `.repos/make/src/dir.c:382, 543-600`
 - **Evidence:** `directories_cache` is keyed only by raw path string, so `.`, `./`, `dir/`, and symlink aliases do not share `DirectoryContents` or `file_impossible` markers. Furthermore, `dir_get_entries` allocates a fresh `Array[String]` copying every entry in the directory on every wildcard segment.
 - **Suggested Fix:** Share `DirectoryContents` via `Map[@xfs.FileIdentity, DirectoryContents]` keyed by `os_stat_identity(name)`, and iterate `dc.dirfiles` directly inside `glob_pattern`.
 
-#### P2-2 `[fidelity]` Job-slot accounting, `output_context` clobber, string-based `ENOEXEC`, and `-l` load fallback
+#### P2-2 `[fidelity]` **FIXED** (commits `1bb21c0`, `91ffc2f`; test: `engine/os_test.mbt`, `engine/p1_p2_test.mbt`) — Job-slot accounting, `output_context` clobber, string-based `ENOEXEC`, and `-l` load fallback
+- **Resolution note:** Fixed `job_slots_used`/`c.jobslot` accounting when launching recipe line 2 after an ignored spawn failure, restored `output_set(child.output)` after the slot-wait loop in `new_job`, and matched `@os_error.OsError` raw code `8` (`ENOEXEC`) in `os_is_exec_format_error`. macOS `getloadavg(3)` and `WCOREDUMP` (`" (core dumped)"`) are `WONTFIX(not exposed by MoonBit stdlib; documented in PORTING_STATUS.md)`.
 - **Locations:** `engine/job.mbt:812-832, 869, 911, 1165-1176, 1228, 1379-1382, 1474-1557`
 - **Evidence:**
   - Ignored spawn failure (`-`/`-i`) on recipe line 1 followed by successful line 2 leaves `c.jobslot = false` and undercounts `job_slots_used` (`job.mbt:1167, 1379`).
@@ -321,12 +326,14 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   - `coredump` is hardcoded `false` (`job.mbt:1228`), so `" (core dumped)"` is never printed.
 - **Suggested Fix:** Increment `job_slots_used` / set `c.jobslot = true` on line-2 launch in `reap_children`; restore `output_set(child.output)` after the slot-wait loop in `new_job`; match `OsError` raw code for `ENOEXEC`.
 
-#### P2-3 `[fidelity]` Missing `--debug` (`DB_BASIC`/`DB_VERBOSE`/`DB_JOBS`) diagnostic lines
+#### P2-3 `[fidelity]` **FIXED** (commit `91ffc2f`; test: `engine/p1_p2_test.mbt` `"p2-2, p2-3, p2-4, p2-5: ..."`) — Missing `--debug` (`DB_BASIC`/`DB_VERBOSE`/`DB_JOBS`) diagnostic lines
+- **Resolution note:** Added GNU-exact debug diagnostics under `if isdb(...)`: `"Reading makefiles...\n"`, `"Reading makefile '...'..."` (with modifier flags), `"Skipping UTF-8 BOM..."`, `"Removing intermediate files...\n"`, `"not recursively expanding %s to export to shell function"`, `"file: Failed to open..."`, and unconditional `"Live child ..."` in non-blocking `reap_children`. Synchronous `find_directory` cache-invalidation log is `WONTFIX(find_directory is sync in hot path; stdout writes are async)`.
 - **Locations:** `engine/read.mbt:1256-1260, 1739, 1853`; `engine/file.mbt:517-527`; `engine/dir.mbt:66-70`; `engine/expand.mbt:56-61`; `engine/function.mbt:769-771`; `engine/job.mbt:1262-1278`
 - **Evidence:** Omitted GNU debug lines include `"Reading makefiles...\n"`, `"Reading makefile '<f>'...\n"`, `"Skipping UTF-8 BOM..."`, `"Removing intermediate files...\n"`, `"Directory %s cache invalidated..."`, `"not recursively expanding %s to export to shell function"`, `"file: Failed to open..."`, and unconditional `"Live child ..."` in non-blocking `reap_children`.
 - **Suggested Fix:** Emit these under `if isdb(...)` matching C format strings so `-d` / `--debug=a` traces align byte-for-byte.
 
-#### P2-4 `[fidelity]` Minor semantic and edge-case discrepancies
+#### P2-4 `[fidelity]` **FIXED** (commit `91ffc2f`; test: `engine/p1_p2_test.mbt`) — Minor semantic and edge-case discrepancies
+- **Resolution note:** Fixed `output_set` (`None` when `!out.syncout`), `ar_glob` `FNM_PATHNAME` (`pathname=true`), `$(file)` `open:`/`write:`/`read:` error prefixes, `expand.mbt` unmatched nested parens + substitution ref empty check (`v.value.length() > 0`), `parse_numeric` overflow-before-trailing-chars, POSIX character classes (`[[:alpha:]]` etc.) in `match_bracket`, platform-aware `.LIBPATTERNS` (`lib%.dylib lib%.a` on macOS), `vpath_search(need_mtime=false)` in `implicit.mbt`, and `permission=0o600` on all temp files. `~user` tilde expansion (`WONTFIX(no getpwnam in stdlib)`) and `a//*.c` double-slash preservation (`WONTFIX(minor edge case)`) are noted in `PORTING_STATUS.md`.
 - **Locations & Evidence:**
   - `engine/function.mbt:749-774` & `engine/remake.mbt:1174-1179`: `$(file)` and `touch_file` always use `"open:"` / `"touch: open: "` rather than distinguishing `read:`/`write:`/`close:`/`fstat:`/`lseek:`.
   - `engine/expand.mbt:258-262, 284`: Unmatched nested parens `"$($(a)foo"` continue expanding `"foo"` (C breaks at `'\0'`); substitution ref on empty appending target-specific var checks `|| v.append` (C checks `*v->value != '\0'`).
@@ -340,7 +347,8 @@ However, auditing every `engine/*.mbt` module side-by-side against `.repos/make/
   - `engine/vpath.mbt:232-238`: `vpath_search` computes `file_timestamp_cons` even when caller (`implicit.mbt:597`) discards mtime.
 - **Suggested Fix:** Address selectively where byte-parity matters (especially `output_set`, `ar_glob` `FNM_PATHNAME`, and `$(file)`/`touch_file` error prefixes).
 
-#### P2-5 `[quality]` Code quality, duplication, and test coverage gaps
+#### P2-5 `[quality]` **FIXED** (commits `1bb21c0`, `6467ba2`, `91ffc2f`; tests: `engine/os_test.mbt`, `engine/p1_p2_test.mbt`) — Code quality, duplication, and test coverage gaps
+- **Resolution note:** Parameterized `reset_variable_globals(init_defaults~ : Bool = true)` to remove duplication in `main.mbt`, invoked `main_die_cleanup(MAKE_FAILURE)` in `run_main()` catch-all, removed duplicated shell argv logic from `function.mbt` (P0-5), split hot recursive functions (P0-1b), and expanded unit test coverage with `engine/os_test.mbt` and `engine/p1_p2_test.mbt` (59 tests). Remaining stylistic refactors (splitting large non-recursive functions, hoisting CLI switch tables, replacing legacy ASCII `unsafe_to_char` calls) are `WONTFIX(non-behavioral stylistic refactors deferred)`.
 - **Locations:**
   - **Monolithic functions:** `implicit.mbt:88` `pattern_search` (772 lines), `main.mbt:1906` `run_make_main_inner` (667 lines), `read.mbt:1200` `eval_ebuffer` (510 lines), `remake.mbt:469` `update_file_1` (461 lines), `main.mbt:1132` `decode_switches` (380 lines).
   - **Duplicated logic:** `main.mbt:1859-1872` manually duplicates `variable.mbt:1389-1404` `reset_variable_globals()`; `function.mbt:564-662` duplicates `job.mbt` command-argv parsing; `main.mbt:269-567` rebuilds immutable switch tables/maps on every `decode_switches` / `define_makeflags` call; `output.mbt:394-421` allocates intermediate `Bytes` per chunk in `output_dump`.
