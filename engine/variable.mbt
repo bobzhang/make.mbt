@@ -757,89 +757,106 @@ pub fn pop_variable_scope() -> Unit {
 }
 
 ///|
-/// C: initialize_file_variables() in variable.c
+/// C: initialize_file_variables() in variable.c (iterative to support arbitrary
+/// parent chain depths without overflowing constrained wasm stacks).
 pub async fn initialize_file_variables(
   file : TargetVars,
   reading : Bool,
 ) -> Unit {
-  let l = match file.variables {
-    Some(existing) => existing
-    None => {
-      let created : VariableSetList = {
-        next: None,
-        set: VariableSet::new(),
-        next_is_parent: false,
-      }
-      file.variables = Some(created)
-      created
-    }
-  }
-  match file.double_colon {
-    Some(dc) =>
-      if !physical_equal(dc, file) {
-        initialize_file_variables(dc, reading)
-        l.next = dc.variables
-        l.next_is_parent = false
-        return
-      }
-    None => ()
-  }
-  match file.parent {
-    None => l.next = Some(global_setlist.val)
-    Some(par) => {
-      initialize_file_variables(par, reading)
-      l.next = par.variables
-    }
-  }
-  l.next_is_parent = true
-  if !reading && !file.pat_searched {
-    let mut p = lookup_pattern_var(None, file.name)
-    if p is Some(_) {
-      let saved_global = current_variable_set_list.val
-      let pat_sl = create_new_variable_set()
-      file.pat_variables = Some(pat_sl)
-      current_variable_set_list.val = pat_sl
-      defer {
-        current_variable_set_list.val = saved_global
-      }
-      while p is Some(pv) {
-        let v = if pv.variable.flavor == FSimple {
-          let def = define_variable_loc(
-            pv.variable.name,
-            pv.variable.value,
-            pv.variable.origin,
-            false,
-            pv.variable.fileinfo,
-          )
-          def.flavor = FSimple
-          def
-        } else {
-          do_variable_definition(
-            pv.variable.fileinfo,
-            pv.variable.name,
-            pv.variable.value,
-            pv.variable.origin,
-            pv.variable.flavor,
-            pv.variable.conditional,
-            SPattern,
-          )
+  let chain : Array[(TargetVars, VariableSetList, Bool)] = []
+  let mut cur : TargetVars? = Some(file)
+  while cur is Some(f) {
+    let l = match f.variables {
+      Some(existing) => existing
+      None => {
+        let created : VariableSetList = {
+          next: None,
+          set: VariableSet::new(),
+          next_is_parent: false,
         }
-        v.per_target = pv.variable.per_target
-        v.export_mode = pv.variable.export_mode
-        v.private_var = pv.variable.private_var
-        p = lookup_pattern_var(Some(pv), file.name)
+        f.variables = Some(created)
+        created
       }
     }
-    file.pat_searched = true
-  }
-  match file.pat_variables {
-    Some(pv) => {
-      pv.next = l.next
-      pv.next_is_parent = l.next_is_parent
-      l.next = Some(pv)
-      l.next_is_parent = false
+    match f.double_colon {
+      Some(dc) if !physical_equal(dc, f) => {
+        chain.push((f, l, true))
+        cur = Some(dc)
+        continue
+      }
+      _ => ()
     }
-    None => ()
+    chain.push((f, l, false))
+    cur = f.parent
+  }
+  let mut idx = chain.length() - 1
+  while idx >= 0 {
+    let (f, l, is_dc_delegate) = chain[idx]
+    idx -= 1
+    if is_dc_delegate {
+      match f.double_colon {
+        Some(dc) => {
+          l.next = dc.variables
+          l.next_is_parent = false
+        }
+        None => ()
+      }
+      continue
+    }
+    match f.parent {
+      None => l.next = Some(global_setlist.val)
+      Some(par) => l.next = par.variables
+    }
+    l.next_is_parent = true
+    if !reading && !f.pat_searched {
+      let mut p = lookup_pattern_var(None, f.name)
+      if p is Some(_) {
+        let saved_global = current_variable_set_list.val
+        let pat_sl = create_new_variable_set()
+        f.pat_variables = Some(pat_sl)
+        current_variable_set_list.val = pat_sl
+        defer {
+          current_variable_set_list.val = saved_global
+        }
+        while p is Some(pv) {
+          let v = if pv.variable.flavor == FSimple {
+            let def = define_variable_loc(
+              pv.variable.name,
+              pv.variable.value,
+              pv.variable.origin,
+              false,
+              pv.variable.fileinfo,
+            )
+            def.flavor = FSimple
+            def
+          } else {
+            do_variable_definition(
+              pv.variable.fileinfo,
+              pv.variable.name,
+              pv.variable.value,
+              pv.variable.origin,
+              pv.variable.flavor,
+              pv.variable.conditional,
+              SPattern,
+            )
+          }
+          v.per_target = pv.variable.per_target
+          v.export_mode = pv.variable.export_mode
+          v.private_var = pv.variable.private_var
+          p = lookup_pattern_var(Some(pv), f.name)
+        }
+      }
+      f.pat_searched = true
+    }
+    match f.pat_variables {
+      Some(pv) => {
+        pv.next = l.next
+        pv.next_is_parent = l.next_is_parent
+        l.next = Some(pv)
+        l.next_is_parent = false
+      }
+      None => ()
+    }
   }
 }
 

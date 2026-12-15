@@ -399,90 +399,855 @@ fn update_file_can_prune(file : File, f : File) -> UpdateStatus? {
 }
 
 ///|
-/// Double-colon loop hoisted out of update_file().
-async fn update_file_double_colon(file : File, depth : UInt32) -> UpdateStatus {
-  let mut status = UsSuccess
-  let mut f_opt : File? = Some(dc_base(file))
-  while f_opt is Some(f_in) {
-    let mut f = f_in
-    f.considered = considered.val
-    let new_status = update_file_1(f, depth)
-    f = check_renamed(f)
-    if new_status != UsSuccess && !keep_going_flag.val {
-      return new_status
-    }
-    if f.command_state == CsRunning || f.command_state == CsDepsRunning {
-      return UsSuccess
-    }
-    if update_status_gt(new_status, status) {
-      status = new_status
-    }
-    f_opt = f.prev
-  }
-  status
+/// Heap-allocated frame types for the iterative `update_file` <-> `update_file_1` <->
+/// `check_dep` driver loop (P1-5: prevents wasm call-stack overflow on deep dependency
+/// chains even under `ulimit -H -s 8192`).
+priv struct DcFrame {
+  depth : UInt32
+  mut status : UpdateStatus
+  mut cur : File?
+  mut waiting_child : Bool
 }
 
 ///|
-/// C: update_file() in remake.c
-async fn update_file(file : File, depth : UInt32) -> UpdateStatus {
+priv struct U1Frame {
+  file : File
+  ofile : File
+  depth_in : UInt32
+  depth : UInt32
+  this_mtime : UInt64
+  noexist : Bool
+  mut dep_status : UpdateStatus
+  mut running : Bool
+  mut must_make : Bool
+  mut has_intermediate : Bool
+  // 0 = main dep loop, 1 = waiting main dep child, 2 = intermediates loop, 3 = waiting inter child
+  mut phase : Int32
+  mut ad_cur : Dep?
+  mut target_f : File?
+  mut target_started : Bool
+  mut lastd : Dep?
+  mut du : Dep?
+  mut inter_du : Dep?
+  mut cur_du_node : Dep?
+  mut cur_d : Dep?
+  mut cur_odfile : File?
+  mut cur_mtime : UInt64
+  mut cur_saved_dontcare : Bool
+  mut cur_is_intermediate : Bool
+  mut cur_maybe_make : Ref[Bool]?
+}
+
+///|
+priv struct CheckDepNonInterFrame {
+  file : File
+  ofile : File
+  this_mtime : UInt64
+  must_make_ptr : Ref[Bool]
+}
+
+///|
+priv struct CheckDepInterFrame {
+  file : File
+  ofile : File
+  depth : UInt32
+  this_mtime : UInt64
+  must_make_ptr : Ref[Bool]
+  mut dep_status : UpdateStatus
+  mut deps_running : Bool
+  mut ld : Dep?
+  mut d : Dep?
+  mut waiting_child : Bool
+  mut cur_dep : Dep?
+  mut cur_maybe_make : Ref[Bool]?
+}
+
+///|
+priv enum UpdateFrame {
+  UFDoubleColon(DcFrame)
+  UFUpdate1(U1Frame)
+  UFCheckDepNonInter(CheckDepNonInterFrame)
+  UFCheckDepInter(CheckDepInterFrame)
+}
+
+///|
+/// Push a `UFUpdate1` frame for `(file, depth_in)`, or return `Some(status)`
+/// immediately if `update_file_1_pre` short-circuits.
+async fn push_update_file_1(
+  stack : Array[UpdateFrame],
+  file_in : File,
+  depth_in : UInt32,
+) -> UpdateStatus? {
+  match update_file_1_pre(file_in, depth_in) {
+    Done(st) => Some(st)
+    Continue(file, ofile, this_mtime, noexist) => {
+      stack.push(
+        UFUpdate1({
+          file,
+          ofile,
+          depth_in,
+          depth: depth_in + 1U,
+          this_mtime,
+          noexist,
+          dep_status: UsSuccess,
+          running: false,
+          must_make: noexist,
+          has_intermediate: false,
+          phase: 0,
+          ad_cur: file.also_make,
+          target_f: Some(file),
+          target_started: false,
+          lastd: None,
+          du: None,
+          inter_du: None,
+          cur_du_node: None,
+          cur_d: None,
+          cur_odfile: None,
+          cur_mtime: 0UL,
+          cur_saved_dontcare: false,
+          cur_is_intermediate: false,
+          cur_maybe_make: None,
+        }),
+      )
+      None
+    }
+  }
+}
+
+///|
+/// Push frames for `update_file(file, depth)`, or return `Some(status)` immediately
+/// if pruned or short-circuited.
+async fn push_update_file(
+  stack : Array[UpdateFrame],
+  file : File,
+  depth : UInt32,
+) -> UpdateStatus? {
   let base = dc_base(file)
   match update_file_can_prune(file, base) {
     Some(st) => {
       if isdb(DB_VERBOSE) {
         dbs_print(DB_VERBOSE, depth, "Pruning file '\{file.name}'.\n")
       }
-      return st
+      return Some(st)
     }
     None => ()
   }
   if file.double_colon is Some(_) || base.prev is Some(_) {
-    return update_file_double_colon(file, depth)
+    stack.push(
+      UFDoubleColon({
+        depth,
+        status: UsSuccess,
+        cur: Some(base),
+        waiting_child: false,
+      }),
+    )
+    return None
   }
   base.considered = considered.val
-  update_file_1(base, depth)
+  push_update_file_1(stack, base, depth)
 }
 
 ///|
-/// C: complain() in remake.c
-async fn complain(file : File) -> Unit {
-  let mut d = file.deps
-  let mut found_failed_dep = false
-  while d is Some(dep) {
-    let df = dep_file_resolved(dep)
-    if df.updated &&
-      update_status_rank(df.update_status) > update_status_rank(UsNone) &&
-      file.no_diag {
-      complain(df)
-      found_failed_dep = true
-      break
+/// Push frames for `check_dep(file_in, depth, this_mtime, must_make_ptr)`,
+/// or return `Some(status)` immediately if resolved without further descent.
+async fn push_check_dep(
+  stack : Array[UpdateFrame],
+  file_in : File,
+  depth : UInt32,
+  this_mtime : UInt64,
+  must_make_ptr : Ref[Bool],
+) -> UpdateStatus? {
+  let mut file = file_in
+  start_updating(file)
+  let ofile = file
+  if file.phony || !file.intermediate {
+    match push_update_file(stack, file, depth) {
+      Some(st) => {
+        let mut f = check_renamed(file)
+        let mtime = file_mtime(f)
+        f = check_renamed(f)
+        if mtime == NONEXISTENT_MTIME || mtime > this_mtime {
+          must_make_ptr.val = true
+        }
+        finish_updating(f)
+        finish_updating(ofile)
+        return Some(st)
+      }
+      None => {
+        // Insert UFCheckDepNonInter immediately below the pushed child frame.
+        let child = stack.unsafe_pop()
+        stack.push(
+          UFCheckDepNonInter({ file, ofile, this_mtime, must_make_ptr, }),
+        )
+        stack.push(child)
+        return None
+      }
     }
-    d = dep.next
+  }
+  // Intermediate file branch (mirrors check_dep() in remake.c).
+  if !file.phony && file.cmds is None && !file.tried_implicit {
+    let _ = try_implicit_rule(file, depth)
+    file.tried_implicit = true
+  }
+  if file.cmds is None && !file.is_target {
+    match default_file.val {
+      Some(df) =>
+        match df.cmds {
+          Some(dcmds) => {
+            if isdb(DB_IMPLICIT) {
+              dbs_print(
+                DB_IMPLICIT,
+                depth,
+                "Using default commands for '\{file.name}'.\n",
+              )
+            }
+            file_set_cmds(file, Some(dcmds))
+          }
+          None => ()
+        }
+      None => ()
+    }
+  }
+  file = check_renamed(file)
+  let mtime = file_mtime(file)
+  file = check_renamed(file)
+  if mtime != NONEXISTENT_MTIME && mtime > this_mtime {
+    must_make_ptr.val = true
+    finish_updating(file)
+    finish_updating(ofile)
+    return Some(UsSuccess)
+  }
+  if file.command_state != CsRunning {
+    if file.command_state == CsDepsRunning {
+      file.considered = 0U
+    }
+    set_command_state(file, CsNotStarted)
+  }
+  if second_expansion.val {
+    expand_deps(file)
+  }
+  stack.push(
+    UFCheckDepInter({
+      file,
+      ofile,
+      depth,
+      this_mtime,
+      must_make_ptr,
+      dep_status: UsSuccess,
+      deps_running: false,
+      ld: None,
+      d: file.deps,
+      waiting_child: false,
+      cur_dep: None,
+      cur_maybe_make: None,
+    }),
+  )
+  None
+}
+
+///|
+/// Complete one prerequisite step in a `U1Frame` main dep loop after its child finishes.
+async fn u1_finish_main_dep(
+  frame : U1Frame,
+  du_node : Dep,
+  d : Dep,
+  odfile : File,
+  mtime : UInt64,
+  saved_dontcare : Bool,
+  is_intermediate : Bool,
+  maybe_make : Ref[Bool]?,
+  new_status : UpdateStatus,
+) -> Unit {
+  if !is_intermediate {
+    let mut df2 = check_renamed(odfile)
+    let dm = file_mtime(df2)
+    df2 = check_renamed(df2)
+    if !d.ignore_mtime && (dm == NONEXISTENT_MTIME || dm > frame.this_mtime) {
+      frame.must_make = true
+    }
+    finish_updating(df2)
+    finish_updating(odfile)
+  } else if !d.ignore_mtime {
+    match maybe_make {
+      Some(mm) => frame.must_make = mm.val
+      None => ()
+    }
+  }
+  if update_status_gt(new_status, frame.dep_status) {
+    frame.dep_status = new_status
+  }
+  if rebuilding_makefiles.val {
+    odfile.dontcare = saved_dontcare
+  }
+  let dfile = dep_file_resolved(d)
+  if !frame.running && is_dc_running(dfile) {
+    frame.running = true
+  }
+  if frame.dep_status != UsSuccess && !keep_going_flag.val {
+    frame.du = None
+  } else {
+    if !frame.running {
+      d.changed = file_mtime(dfile) != mtime || mtime == NONEXISTENT_MTIME
+    }
+    frame.lastd = Some(du_node)
+    frame.du = du_node.next
+  }
+}
+
+///|
+/// Complete one prerequisite step in a `U1Frame` intermediates loop after its child finishes.
+async fn u1_finish_inter_dep(
+  frame : U1Frame,
+  du_node : Dep,
+  d : Dep,
+  odfile : File,
+  mtime : UInt64,
+  saved_dontcare : Bool,
+  new_status : UpdateStatus,
+) -> Unit {
+  if update_status_gt(new_status, frame.dep_status) {
+    frame.dep_status = new_status
+  }
+  if rebuilding_makefiles.val {
+    odfile.dontcare = saved_dontcare
+  }
+  let dfile = dep_file_resolved(d)
+  if !frame.running && is_dc_running(dfile) {
+    frame.running = true
+  }
+  if frame.dep_status != UsSuccess && !keep_going_flag.val {
+    frame.inter_du = None
+  } else {
+    if !frame.running {
+      d.changed = (frame.file.phony && frame.file.cmds is Some(_)) ||
+        file_mtime(dfile) != mtime
+    }
+    frame.inter_du = du_node.next
+  }
+}
+
+///|
+/// C: update_file() in remake.c
+/// Iterative driver over explicit heap-allocated `UpdateFrame` stack so arbitrary
+/// dependency chain depths use O(1) call-stack space on both wasm and native.
+async fn update_file(file : File, depth : UInt32) -> UpdateStatus {
+  let stack : Array[UpdateFrame] = []
+  match push_update_file(stack, file, depth) {
+    Some(st) => return st
+    None => ()
+  }
+  let mut pending_status : UpdateStatus? = None
+  while !stack.is_empty() {
+    let top_idx = stack.length() - 1
+    match stack[top_idx] {
+      UFDoubleColon(frame) => {
+        if frame.waiting_child {
+          frame.waiting_child = false
+          let new_status = match pending_status {
+            Some(st) => {
+              pending_status = None
+              st
+            }
+            None => UsSuccess
+          }
+          match frame.cur {
+            Some(f_in) => {
+              let f = check_renamed(f_in)
+              if new_status != UsSuccess && !keep_going_flag.val {
+                let _ = stack.unsafe_pop()
+                pending_status = Some(new_status)
+                continue
+              }
+              if f.command_state == CsRunning ||
+                f.command_state == CsDepsRunning {
+                let _ = stack.unsafe_pop()
+                pending_status = Some(UsSuccess)
+                continue
+              }
+              if update_status_gt(new_status, frame.status) {
+                frame.status = new_status
+              }
+              frame.cur = f.prev
+            }
+            None => ()
+          }
+        }
+        let mut done = false
+        while !done {
+          match frame.cur {
+            None => {
+              let _ = stack.unsafe_pop()
+              pending_status = Some(frame.status)
+              done = true
+            }
+            Some(f_in) => {
+              f_in.considered = considered.val
+              match push_update_file_1(stack, f_in, frame.depth) {
+                Some(new_status) => {
+                  let f = check_renamed(f_in)
+                  if new_status != UsSuccess && !keep_going_flag.val {
+                    let _ = stack.unsafe_pop()
+                    pending_status = Some(new_status)
+                    done = true
+                  } else if f.command_state == CsRunning ||
+                    f.command_state == CsDepsRunning {
+                    let _ = stack.unsafe_pop()
+                    pending_status = Some(UsSuccess)
+                    done = true
+                  } else {
+                    if update_status_gt(new_status, frame.status) {
+                      frame.status = new_status
+                    }
+                    frame.cur = f.prev
+                  }
+                }
+                None => {
+                  frame.waiting_child = true
+                  done = true
+                }
+              }
+            }
+          }
+        }
+      }
+      UFCheckDepNonInter(frame) => {
+        let dep_status = match pending_status {
+          Some(st) => {
+            pending_status = None
+            st
+          }
+          None => UsSuccess
+        }
+        let mut f = check_renamed(frame.file)
+        let mtime = file_mtime(f)
+        f = check_renamed(f)
+        if mtime == NONEXISTENT_MTIME || mtime > frame.this_mtime {
+          frame.must_make_ptr.val = true
+        }
+        finish_updating(f)
+        finish_updating(frame.ofile)
+        let _ = stack.unsafe_pop()
+        pending_status = Some(dep_status)
+      }
+      UFCheckDepInter(frame) => {
+        if frame.waiting_child {
+          frame.waiting_child = false
+          let new_status = match pending_status {
+            Some(st) => {
+              pending_status = None
+              st
+            }
+            None => UsSuccess
+          }
+          match frame.cur_dep {
+            Some(dep) => {
+              if update_status_gt(new_status, frame.dep_status) {
+                frame.dep_status = new_status
+              }
+              if !dep.ignore_mtime {
+                match frame.cur_maybe_make {
+                  Some(mm) => frame.must_make_ptr.val = mm.val
+                  None => ()
+                }
+              }
+              let dfile = dep_file_resolved(dep)
+              if frame.dep_status != UsSuccess && !keep_going_flag.val {
+                frame.d = None
+              } else {
+                if dfile.command_state == CsRunning ||
+                  dfile.command_state == CsDepsRunning {
+                  frame.deps_running = true
+                }
+                frame.ld = Some(dep)
+                frame.d = dep.next
+              }
+            }
+            None => ()
+          }
+        }
+        let mut pushed = false
+        while frame.d is Some(dep) {
+          let dfile = dep_file_resolved(dep)
+          if is_updating(dfile) {
+            error(
+              None,
+              "circular \{frame.file.name} <- \{dfile.name} dependency dropped",
+            )
+            match frame.ld {
+              None => {
+                frame.file.deps = dep.next
+                frame.d = frame.file.deps
+              }
+              Some(prev_d) => {
+                prev_d.next = dep.next
+                frame.d = prev_d.next
+              }
+            }
+            frame.file.deps_tail = None
+            continue
+          }
+          file_set_parent(dfile, Some(frame.file))
+          let maybe_make : Ref[Bool] = { val: frame.must_make_ptr.val, }
+          match
+            push_check_dep(
+              stack,
+              dfile,
+              frame.depth + 1U,
+              frame.this_mtime,
+              maybe_make,
+            ) {
+            Some(new_status) => {
+              if update_status_gt(new_status, frame.dep_status) {
+                frame.dep_status = new_status
+              }
+              if !dep.ignore_mtime {
+                frame.must_make_ptr.val = maybe_make.val
+              }
+              let dfile2 = dep_file_resolved(dep)
+              if frame.dep_status != UsSuccess && !keep_going_flag.val {
+                frame.d = None
+                break
+              }
+              if dfile2.command_state == CsRunning ||
+                dfile2.command_state == CsDepsRunning {
+                frame.deps_running = true
+              }
+              frame.ld = Some(dep)
+              frame.d = dep.next
+            }
+            None => {
+              frame.waiting_child = true
+              frame.cur_dep = Some(dep)
+              frame.cur_maybe_make = Some(maybe_make)
+              pushed = true
+              break
+            }
+          }
+        }
+        if !pushed {
+          if frame.deps_running {
+            set_command_state(frame.file, CsDepsRunning)
+          }
+          finish_updating(frame.file)
+          finish_updating(frame.ofile)
+          let _ = stack.unsafe_pop()
+          pending_status = Some(frame.dep_status)
+        }
+      }
+      UFUpdate1(frame) => {
+        if frame.phase == 1 {
+          frame.phase = 0
+          let new_status = match pending_status {
+            Some(st) => {
+              pending_status = None
+              st
+            }
+            None => UsSuccess
+          }
+          match (frame.cur_du_node, frame.cur_d, frame.cur_odfile) {
+            (Some(du_node), Some(d), Some(odfile)) =>
+              u1_finish_main_dep(
+                frame,
+                du_node,
+                d,
+                odfile,
+                frame.cur_mtime,
+                frame.cur_saved_dontcare,
+                frame.cur_is_intermediate,
+                frame.cur_maybe_make,
+                new_status,
+              )
+            _ => ()
+          }
+        } else if frame.phase == 3 {
+          frame.phase = 2
+          let new_status = match pending_status {
+            Some(st) => {
+              pending_status = None
+              st
+            }
+            None => UsSuccess
+          }
+          match (frame.cur_du_node, frame.cur_d, frame.cur_odfile) {
+            (Some(du_node), Some(d), Some(odfile)) =>
+              u1_finish_inter_dep(
+                frame,
+                du_node,
+                d,
+                odfile,
+                frame.cur_mtime,
+                frame.cur_saved_dontcare,
+                new_status,
+              )
+            _ => ()
+          }
+        }
+        if frame.phase == 0 {
+          let mut suspended = false
+          while true {
+            if !frame.target_started {
+              match frame.target_f {
+                None => break
+                Some(tf) => {
+                  if second_expansion.val {
+                    expand_deps(tf)
+                  }
+                  frame.lastd = None
+                  frame.du = tf.deps
+                  frame.target_started = true
+                }
+              }
+            }
+            match frame.du {
+              None => {
+                match frame.ad_cur {
+                  Some(ad_node) => {
+                    frame.target_f = Some(dep_file_resolved(ad_node))
+                    frame.ad_cur = ad_node.next
+                  }
+                  None => frame.target_f = None
+                }
+                frame.target_started = false
+                continue
+              }
+              Some(du_node) => {
+                let d = match du_node.shuf {
+                  Some(s) => s
+                  None => du_node
+                }
+                if d.wait_here && frame.running {
+                  frame.du = None
+                  continue
+                }
+                let mut dfile = dep_file_resolved(d)
+                let mtime = if dfile.last_mtime == UNKNOWN_MTIME {
+                  f_mtime(dfile, true)
+                } else {
+                  dfile.last_mtime
+                }
+                dfile = dep_file_resolved(d)
+                if is_updating(dfile) {
+                  report_circular_dep(frame.file, dfile)
+                  match frame.lastd {
+                    None => frame.file.deps = du_node.next
+                    Some(ld) => ld.next = du_node.next
+                  }
+                  frame.file.deps_tail = None
+                  frame.du = du_node.next
+                  continue
+                }
+                file_set_parent(dfile, Some(frame.file))
+                let saved_dontcare = dfile.dontcare
+                if rebuilding_makefiles.val {
+                  dfile.dontcare = frame.file.dontcare
+                }
+                if dfile.phony || !dfile.intermediate {
+                  let odfile = dfile
+                  start_updating(odfile)
+                  match push_update_file(stack, odfile, frame.depth) {
+                    Some(st) =>
+                      u1_finish_main_dep(
+                        frame,
+                        du_node,
+                        d,
+                        odfile,
+                        mtime,
+                        saved_dontcare,
+                        false,
+                        None,
+                        st,
+                      )
+                    None => {
+                      frame.cur_du_node = Some(du_node)
+                      frame.cur_d = Some(d)
+                      frame.cur_odfile = Some(odfile)
+                      frame.cur_mtime = mtime
+                      frame.cur_saved_dontcare = saved_dontcare
+                      frame.cur_is_intermediate = false
+                      frame.cur_maybe_make = None
+                      frame.phase = 1
+                      suspended = true
+                      break
+                    }
+                  }
+                } else {
+                  frame.has_intermediate = true
+                  let maybe_make : Ref[Bool] = { val: frame.must_make, }
+                  match
+                    push_check_dep(
+                      stack,
+                      dfile,
+                      frame.depth,
+                      frame.this_mtime,
+                      maybe_make,
+                    ) {
+                    Some(st) =>
+                      u1_finish_main_dep(
+                        frame,
+                        du_node,
+                        d,
+                        dfile,
+                        mtime,
+                        saved_dontcare,
+                        true,
+                        Some(maybe_make),
+                        st,
+                      )
+                    None => {
+                      frame.cur_du_node = Some(du_node)
+                      frame.cur_d = Some(d)
+                      frame.cur_odfile = Some(dfile)
+                      frame.cur_mtime = mtime
+                      frame.cur_saved_dontcare = saved_dontcare
+                      frame.cur_is_intermediate = true
+                      frame.cur_maybe_make = Some(maybe_make)
+                      frame.phase = 1
+                      suspended = true
+                      break
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if suspended {
+            continue
+          }
+          // Finished walking all prerequisites (including also_make peers).
+          if frame.has_intermediate && (frame.must_make || always_make_flag.val) {
+            frame.inter_du = frame.file.deps
+            frame.phase = 2
+          } else {
+            finish_updating(frame.file)
+            finish_updating(frame.ofile)
+            let st = update_file_1_post(
+              frame.file,
+              frame.depth_in,
+              frame.this_mtime,
+              frame.noexist,
+              frame.must_make,
+              frame.running,
+              frame.dep_status,
+            )
+            let _ = stack.unsafe_pop()
+            pending_status = Some(st)
+            continue
+          }
+        }
+        if frame.phase == 2 {
+          let mut suspended = false
+          while frame.inter_du is Some(du_node) {
+            let d = match du_node.shuf {
+              Some(s) => s
+              None => du_node
+            }
+            if d.wait_here && frame.running {
+              frame.inter_du = None
+              break
+            }
+            let mut dfile = dep_file_resolved(d)
+            if !dfile.intermediate {
+              frame.inter_du = du_node.next
+              continue
+            }
+            let mtime = file_mtime(dfile)
+            dfile = dep_file_resolved(d)
+            file_set_parent(dfile, Some(frame.file))
+            let saved_dontcare = dfile.dontcare
+            if rebuilding_makefiles.val {
+              dfile.dontcare = frame.file.dontcare
+            }
+            dfile.considered = 0U
+            match push_update_file(stack, dfile, frame.depth) {
+              Some(st) =>
+                u1_finish_inter_dep(
+                  frame, du_node, d, dfile, mtime, saved_dontcare, st,
+                )
+              None => {
+                frame.cur_du_node = Some(du_node)
+                frame.cur_d = Some(d)
+                frame.cur_odfile = Some(dfile)
+                frame.cur_mtime = mtime
+                frame.cur_saved_dontcare = saved_dontcare
+                frame.phase = 3
+                suspended = true
+                break
+              }
+            }
+          }
+          if !suspended {
+            finish_updating(frame.file)
+            finish_updating(frame.ofile)
+            let st = update_file_1_post(
+              frame.file,
+              frame.depth_in,
+              frame.this_mtime,
+              frame.noexist,
+              frame.must_make,
+              frame.running,
+              frame.dep_status,
+            )
+            let _ = stack.unsafe_pop()
+            pending_status = Some(st)
+          }
+        }
+      }
+    }
+  }
+  match pending_status {
+    Some(st) => st
+    None => UsSuccess
+  }
+}
+
+///|
+/// C: complain() in remake.c (iterative to avoid deep recursion on failing chains).
+async fn complain(file_in : File) -> Unit {
+  let mut file = file_in
+  while true {
+    let mut d = file.deps
+    let mut next_failed : File? = None
+    while d is Some(dep) {
+      let df = dep_file_resolved(dep)
+      if df.updated &&
+        update_status_rank(df.update_status) > update_status_rank(UsNone) &&
+        file.no_diag {
+        next_failed = Some(df)
+        break
+      }
+      d = dep.next
+    }
+    match next_failed {
+      Some(df) => {
+        file = df
+        continue
+      }
+      None => break
+    }
   }
 
-  if !found_failed_dep {
-    show_goal_error()
-    match file.parent {
-      Some(parent) =>
-        if !keep_going_flag.val {
-          fatal(
-            None,
-            "No rule to make target '\{file.name}', needed by '\{parent.name}'",
-          )
-        } else {
-          error(
-            None,
-            "*** No rule to make target '\{file.name}', needed by '\{parent.name}'.",
-          )
-        }
-      None =>
-        if !keep_going_flag.val {
-          fatal(None, "No rule to make target '\{file.name}'")
-        } else {
-          error(None, "*** No rule to make target '\{file.name}'.")
-        }
-    }
-    file.no_diag = false
+  show_goal_error()
+  match file.parent {
+    Some(parent) =>
+      if !keep_going_flag.val {
+        fatal(
+          None,
+          "No rule to make target '\{file.name}', needed by '\{parent.name}'",
+        )
+      } else {
+        error(
+          None,
+          "*** No rule to make target '\{file.name}', needed by '\{parent.name}'.",
+        )
+      }
+    None =>
+      if !keep_going_flag.val {
+        fatal(None, "No rule to make target '\{file.name}'")
+      } else {
+        error(None, "*** No rule to make target '\{file.name}'.")
+      }
   }
+  file.no_diag = false
 }
 
 ///|
@@ -658,67 +1423,7 @@ async fn report_circular_dep(file : File, dfile : File) -> Unit {
 }
 
 ///|
-/// Update intermediate prerequisites of `file` when `must_make || always_make_flag`
-/// (hoisted out of update_file_1 so the common non-intermediate path stays tiny).
-async fn update_file_1_intermediates(
-  file : File,
-  depth : UInt32,
-  dep_status_in : UpdateStatus,
-  running_in : Bool,
-) -> (UpdateStatus, Bool) {
-  let mut dep_status = dep_status_in
-  let mut running = running_in
-  let mut du = file.deps
-  while du is Some(du_node) {
-    let d = match du_node.shuf {
-      Some(s) => s
-      None => du_node
-    }
-    if d.wait_here && running {
-      break
-    }
-    let mut dfile = dep_file_resolved(d)
-    if dfile.intermediate {
-      let mtime = file_mtime(dfile)
-      dfile = dep_file_resolved(d)
-      file_set_parent(dfile, Some(file))
-
-      let saved_dontcare = dfile.dontcare
-      if rebuilding_makefiles.val {
-        dfile.dontcare = file.dontcare
-      }
-
-      dfile.considered = 0U
-      let new_status = update_file(dfile, depth)
-      if update_status_gt(new_status, dep_status) {
-        dep_status = new_status
-      }
-
-      if rebuilding_makefiles.val {
-        dfile.dontcare = saved_dontcare
-      }
-
-      dfile = dep_file_resolved(d)
-      if !running && is_dc_running(dfile) {
-        running = true
-      }
-
-      if dep_status != UsSuccess && !keep_going_flag.val {
-        break
-      }
-
-      if !running {
-        d.changed = (file.phony && file.cmds is Some(_)) ||
-          file_mtime(dfile) != mtime
-      }
-    }
-    du = du_node.next
-  }
-  (dep_status, running)
-}
-
-///|
-/// Non-recursive finalization phase of update_file_1() (hoisted to shrink recursive async frame).
+/// Non-recursive finalization phase of update_file_1().
 async fn update_file_1_post(
   file : File,
   depth : UInt32,
@@ -944,161 +1649,6 @@ async fn update_file_1_post(
 }
 
 ///|
-/// C: update_file_1() in remake.c
-/// Split into pre / minimal recursive dep walk / post helpers so deep dependency
-/// chains carry only a small async frame per level (even on constrained wasm stacks).
-async fn update_file_1(file_in : File, depth_in : UInt32) -> UpdateStatus {
-  let (file, ofile, this_mtime, noexist) = match
-    update_file_1_pre(file_in, depth_in) {
-    Done(st) => return st
-    Continue(f, of, tm, ne) => (f, of, tm, ne)
-  }
-  let depth = depth_in + 1U
-  let mut dep_status = UsSuccess
-  let mut running = false
-  let mut must_make = noexist
-  let mut has_intermediate = false
-
-  // Walk deps of file and of any also_make targets.
-  let mut ad_cur : Dep? = file.also_make
-  let mut target_f : File? = Some(file)
-
-  while target_f is Some(tf) {
-    if second_expansion.val {
-      expand_deps(tf)
-    }
-
-    let mut lastd : Dep? = None
-    let mut du = tf.deps
-
-    while du is Some(du_node) {
-      let d = match du_node.shuf {
-        Some(s) => s
-        None => du_node
-      }
-
-      if d.wait_here && running {
-        break
-      }
-
-      let mut dfile = dep_file_resolved(d)
-      let mtime = if dfile.last_mtime == UNKNOWN_MTIME {
-        f_mtime(dfile, true)
-      } else {
-        dfile.last_mtime
-      }
-      dfile = dep_file_resolved(d)
-
-      if is_updating(dfile) {
-        report_circular_dep(file, dfile)
-        match lastd {
-          None => file.deps = du_node.next
-          Some(ld) => ld.next = du_node.next
-        }
-        file.deps_tail = None
-        du = du_node.next
-        continue
-      }
-
-      file_set_parent(dfile, Some(file))
-      let saved_dontcare = dfile.dontcare
-      if rebuilding_makefiles.val {
-        dfile.dontcare = file.dontcare
-      }
-
-      let new_status : UpdateStatus = if dfile.phony || !dfile.intermediate {
-        // Inline non-intermediate check_dep + non-double-colon update_file to keep
-        // recursion at 1 small async frame per chain link instead of 3.
-        let odfile = dfile
-        start_updating(odfile)
-        let st : UpdateStatus = match
-          update_file_can_prune(odfile, dc_base(odfile)) {
-          Some(pst) => {
-            if isdb(DB_VERBOSE) {
-              dbs_print(DB_VERBOSE, depth, "Pruning file '\{odfile.name}'.\n")
-            }
-            pst
-          }
-          None =>
-            if odfile.double_colon is Some(_) || dc_base(odfile).prev is Some(_) {
-              update_file_double_colon(odfile, depth)
-            } else {
-              let b = dc_base(odfile)
-              b.considered = considered.val
-              update_file_1(b, depth)
-            }
-        }
-        let mut df2 = check_renamed(odfile)
-        let dm = file_mtime(df2)
-        df2 = check_renamed(df2)
-        if !d.ignore_mtime && (dm == NONEXISTENT_MTIME || dm > this_mtime) {
-          must_make = true
-        }
-        finish_updating(df2)
-        finish_updating(odfile)
-        st
-      } else {
-        has_intermediate = true
-        let maybe_make : Ref[Bool] = { val: must_make, }
-        let st = check_dep(dfile, depth, this_mtime, maybe_make)
-        if !d.ignore_mtime {
-          must_make = maybe_make.val
-        }
-        st
-      }
-
-      if update_status_gt(new_status, dep_status) {
-        dep_status = new_status
-      }
-
-      if rebuilding_makefiles.val {
-        dfile.dontcare = saved_dontcare
-      }
-
-      dfile = dep_file_resolved(d)
-      if !running && is_dc_running(dfile) {
-        running = true
-      }
-
-      if dep_status != UsSuccess && !keep_going_flag.val {
-        break
-      }
-
-      if !running {
-        d.changed = file_mtime(dfile) != mtime || mtime == NONEXISTENT_MTIME
-      }
-
-      lastd = Some(du_node)
-      du = du_node.next
-    }
-
-    match ad_cur {
-      Some(ad_node) => {
-        target_f = Some(dep_file_resolved(ad_node))
-        ad_cur = ad_node.next
-      }
-      None => target_f = None
-    }
-  }
-
-  // If this target needs updating, update any intermediate files it depends on.
-  if has_intermediate && (must_make || always_make_flag.val) {
-    let (st2, run2) = update_file_1_intermediates(
-      file, depth, dep_status, running,
-    )
-    dep_status = st2
-    running = run2
-  }
-
-  finish_updating(file)
-  finish_updating(ofile)
-
-  update_file_1_post(
-    file, depth_in, this_mtime, noexist, must_make, running, dep_status,
-  )
-}
-
-///|
 /// C: notice_finished_file() in remake.c
 pub async fn notice_finished_file(file : File) -> Unit {
   let ran = file.command_state == CsRunning
@@ -1212,141 +1762,6 @@ pub async fn notice_finished_file(file : File) -> Unit {
   } else if file.update_status == UsNone {
     file.update_status = UsSuccess
   }
-}
-
-///|
-/// Intermediate-file branch of check_dep() (hoisted to shrink check_dep's async frame).
-async fn check_dep_intermediate(
-  file_in : File,
-  depth : UInt32,
-  this_mtime : UInt64,
-  must_make_ptr : Ref[Bool],
-) -> (File, UpdateStatus) {
-  let mut file = file_in
-  let mut dep_status = UsSuccess
-  if !file.phony && file.cmds is None && !file.tried_implicit {
-    let _ = try_implicit_rule(file, depth)
-    file.tried_implicit = true
-  }
-  if file.cmds is None && !file.is_target {
-    match default_file.val {
-      Some(df) =>
-        match df.cmds {
-          Some(dcmds) => {
-            if isdb(DB_IMPLICIT) {
-              dbs_print(
-                DB_IMPLICIT,
-                depth,
-                "Using default commands for '\{file.name}'.\n",
-              )
-            }
-            file_set_cmds(file, Some(dcmds))
-          }
-          None => ()
-        }
-      None => ()
-    }
-  }
-
-  file = check_renamed(file)
-  let mtime = file_mtime(file)
-  file = check_renamed(file)
-  if mtime != NONEXISTENT_MTIME && mtime > this_mtime {
-    must_make_ptr.val = true
-  } else {
-    let mut deps_running = false
-    if file.command_state != CsRunning {
-      if file.command_state == CsDepsRunning {
-        file.considered = 0U
-      }
-      set_command_state(file, CsNotStarted)
-    }
-
-    if second_expansion.val {
-      expand_deps(file)
-    }
-
-    let mut ld : Dep? = None
-    let mut d = file.deps
-    while d is Some(dep) {
-      let mut dfile = dep_file_resolved(dep)
-      if is_updating(dfile) {
-        error(None, "circular \{file.name} <- \{dfile.name} dependency dropped")
-        match ld {
-          None => {
-            file.deps = dep.next
-            d = file.deps
-          }
-          Some(prev_d) => {
-            prev_d.next = dep.next
-            d = prev_d.next
-          }
-        }
-        file.deps_tail = None
-        continue
-      }
-
-      file_set_parent(dfile, Some(file))
-      let maybe_make : Ref[Bool] = { val: must_make_ptr.val, }
-      let new_status = check_dep(dfile, depth + 1U, this_mtime, maybe_make)
-      if update_status_gt(new_status, dep_status) {
-        dep_status = new_status
-      }
-      if !dep.ignore_mtime {
-        must_make_ptr.val = maybe_make.val
-      }
-      dfile = dep_file_resolved(dep)
-      if dep_status != UsSuccess && !keep_going_flag.val {
-        break
-      }
-      if dfile.command_state == CsRunning ||
-        dfile.command_state == CsDepsRunning {
-        deps_running = true
-      }
-      ld = Some(dep)
-      d = dep.next
-    }
-
-    if deps_running {
-      set_command_state(file, CsDepsRunning)
-    }
-  }
-  (file, dep_status)
-}
-
-///|
-/// C: check_dep() in remake.c
-async fn check_dep(
-  file_in : File,
-  depth : UInt32,
-  this_mtime : UInt64,
-  must_make_ptr : Ref[Bool],
-) -> UpdateStatus {
-  let mut file = file_in
-  let mut dep_status = UsSuccess
-
-  start_updating(file)
-  let ofile = file
-
-  if file.phony || !file.intermediate {
-    dep_status = update_file(file, depth)
-    file = check_renamed(file)
-    let mtime = file_mtime(file)
-    file = check_renamed(file)
-    if mtime == NONEXISTENT_MTIME || mtime > this_mtime {
-      must_make_ptr.val = true
-    }
-  } else {
-    let (f2, st2) = check_dep_intermediate(
-      file, depth, this_mtime, must_make_ptr,
-    )
-    file = f2
-    dep_status = st2
-  }
-
-  finish_updating(file)
-  finish_updating(ofile)
-  dep_status
 }
 
 ///|
