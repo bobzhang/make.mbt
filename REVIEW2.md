@@ -87,7 +87,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 
 ### P0 — Crashes, Aborts, and Hangs
 
-#### P0-1 `[wasm]` `[native]` `[regression]` — PEP 383 surrogateescape (`U+DC80..U+DCFF`) crashes `wasm` (`Inval`) on `argv`/`env`/FS calls, `SIGABRT`s `native` (`invalid surrogate pair`) on FS calls, and silently empties `argv` on `native`
+#### P0-1 `[wasm]` `[native]` `[regression]` — **FIXED** (`cf09b52`, `f40bf20`; `engine/review2_test.mbt`) — PEP 383 surrogateescape (`U+DC80..U+DCFF`) crashes `wasm` (`Inval`) on `argv`/`env`/FS calls, `SIGABRT`s `native` (`invalid surrogate pair`) on FS calls, and silently empties `argv` on `native`
 - **Locations:** `engine/os.mbt:85-179` (`os_bytes_to_string_slice`), `engine/os.mbt:376-464` (`os_path_exists`/`os_file_kind`/`os_stat_mtime`/`os_read_dir`), `engine/os.mbt:913-1190` (`os_run_process_*`/`os_spawn_job_process`), `engine/function.mbt:572-582` (`bytes_to_make_string`) — C ref: `.repos/make/src/function.c:1574-1600`
 - **Evidence / Repro:**
   Commit `7384f37` replaced the broken UTF-8 decoder with PEP 383 lone low surrogates (`0xDC80..0xDCFF`) inside MoonBit `String`s. While controlled `os_string_to_bytes()` paths (`$(info)`, `$(file >)`) decode/encode losslessly, MoonBit's stdlib (`@process`, `@xfs`, `@afs`) strictly requires valid UTF-16 `String`s with no lone surrogates. Consequently, **every** invalid byte from `$(shell)` or a makefile that touches a recipe, exported env var, or filesystem lookup now crashes or corrupts output — including `REVIEW.md`'s original P0-2 repros:
@@ -117,7 +117,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 - **Suggested Fix:**
   Add a helper `os_sanitize_utf16_for_host(s : String) -> String` in `engine/os.mbt` (replacing lone surrogates `U+D800..U+DFFF` with `U+FFFD` or stripping/escaping only at stdlib `String`-only boundaries, with a fast scan that returns `s` unchanged when no lone surrogates are present) and apply it at **every** `@process` (`prog`, `args`, `env`, `cwd`), `@xfs`, and `@afs` call in `engine/os.mbt` so lone surrogates can never trigger `Inval` or `SIGABRT`. Alternatively, if MoonBit exposes a `Bytes`-based `argv`/`env`/path API in future stdlib versions, pass `os_string_to_bytes(s)` directly; until then, sanitizing at the stdlib boundary guarantees zero VM crashes/aborts while keeping `$(info)`/`$(file >)`/in-memory Make operations lossless.
 
-#### P0-2 `[wasm]` `[native]` `[perf]` `[regression]` — `expand_string_into` re-enters `try_expand_string_sync` at every async recursion level ($O(D^2)$/$O(D^3)$ blowup & `EXP_COUNT_MAX` hang), and sync path breaks `v.exp_count`/`v.expanding` semantics
+#### P0-2 `[wasm]` `[native]` `[perf]` `[regression]` — **FIXED** (`cf09b52`, `f40bf20`; `engine/review2_test.mbt`) — `expand_string_into` re-enters `try_expand_string_sync` at every async recursion level ($O(D^2)$/$O(D^3)$ blowup & `EXP_COUNT_MAX` hang), and sync path breaks `v.exp_count`/`v.expanding` semantics
 - **Locations:** `engine/expand.mbt:276-324` (`try_recursively_expand_sync`), `engine/expand.mbt:507-519` (`expand_string_into`), `engine/function.mbt:1490-1510` (`func_call_sync`) — C ref: `.repos/make/src/expand.c:192-251`, `.repos/make/src/function.c:2682-2691`
 - **Evidence / Repro:**
   1. **`expand_string_into` unconditionally calls `try_expand_string_sync` even when already inside `expand_string_into_async`:**
@@ -149,7 +149,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 
 ### P1 — Functional, CLI, Portability, and Cache Bugs
 
-#### P1-1 `[fidelity]` `[behavior]` — `build_reexec_args()` corrupts any short option with an attached argument containing `'f'` (e.g., `-C/tmp/from_dir`, `-I/tmp/foo`, `-Wfoo`, `-ofoo`) during makefile re-exec
+#### P1-1 `[fidelity]` `[behavior]` — **FIXED** (`96ce1d0`, `f40bf20`; `engine/review2_wbtest.mbt`) — `build_reexec_args()` corrupts any short option with an attached argument containing `'f'` (e.g., `-C/tmp/from_dir`, `-I/tmp/foo`, `-Wfoo`, `-ofoo`) during makefile re-exec
 - **Location:** `engine/main.mbt:1794-1855` (specifically line `1831`) — C ref: `.repos/make/src/main.c:2573-2684`
 - **Evidence / Repro:**
   `build_reexec_args` scans every short-option token `a` with `str_index_char(a, 1, 'f'.to_int())` without parsing which short flags take arguments (`-C`, `-I`, `-E`, `-O`, `-W`, `-o`, `-j`, `-l`). When a makefile triggers re-exec and any earlier short option has an attached value containing the letter `'f'`, `build_reexec_args` rewrites that option's argument into `-<prefix>f<makefile>` and advances `mfidx`:
@@ -164,7 +164,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 - **Suggested Fix:**
   Walk the short-option cluster character by character using `short_map` (`build_short_opt_map`): stop scanning as soon as a flag with `ReqArg` or `OptArg` other than `'f'` is encountered (skipping its separate `argv[i+1]` if `ReqArg` was at the end of the cluster), and stop scanning options entirely at `"--"`.
 
-#### P1-2 `[wasm]` `[native]` `[regression]` — Unwrapped `@io.ReaderError`/`WriterError.TransportError` breaks `SIGPIPE` (`make -n | head -n 1`) and leaks internal error strings in `$(file <dir)`
+#### P1-2 `[wasm]` `[native]` `[regression]` — **FIXED** (`96ce1d0`, `f40bf20`; `engine/review2_test.mbt`, `engine/review2_wbtest.mbt`) — Unwrapped `@io.ReaderError`/`WriterError.TransportError` breaks `SIGPIPE` (`make -n | head -n 1`) and leaks internal error strings in `$(file <dir)`
 - **Locations:** `engine/os.mbt:310-324` (`os_error_message`), `engine/os.mbt:752-754` (`os_file_read_text`), `engine/main.mbt:2713-2719` (`run_main`) — C ref: `.repos/make/src/function.c:2365-2395`, `.repos/make/src/output.c`
 - **Evidence / Repro:**
   1. **Regressed `SIGPIPE` handling** (commit `91ffc2f` added the `run_main()` catch-all): piping `make` into `head -n 1` now prints an internal MoonBit error to `stderr` and exits `2` on both `wasm` and `native`:
@@ -187,7 +187,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
   1. Inspect/unwrap `@io.ReaderError.TransportError(inner)` and `@io.WriterError.TransportError(inner)` inside `os_error_message()` (`engine/os.mbt:310`) so the underlying `@os_error.OsError` strerror (`Is a directory`, `Broken pipe`, etc.) is extracted.
   2. In `os_write_stdout` / `os_write_stdout_bytes` (or `run_main`), detect `EPIPE` (`BrokenPipe` / raw errno 32) on stdout and exit cleanly without printing `make: *** ...  Stop.` to stderr (matching POSIX `SIGPIPE` default termination).
 
-#### P1-3 `[native]` `[fidelity]` — `scripts/native/make` leaks spurious `opendir: Permission denied` to `stderr` on execute-only (`0111`) directories
+#### P1-3 `[native]` `[fidelity]` — **FIXED** (`96ce1d0`, `f40bf20`; `engine/review2_test.mbt`) — `scripts/native/make` leaks spurious `opendir: Permission denied` to `stderr` on execute-only (`0111`) directories
 - **Locations:** `engine/os.mbt:450-464` (`os_read_dir`), `engine/dir.mbt:53-55` (`populate_directory_contents`)
 - **Evidence / Repro:**
   On `native`, calling `@xfs.read_dir(...)` on an unreadable directory (mode `0111` or `0000`) prints `opendir: Permission denied` directly to `stderr` from `moonbitlang/x/fs`'s native C runtime even though the MoonBit `IOError` is caught and ignored. This affects both `-C exec_only` (P1-11) and `$(wildcard ...)`:
@@ -207,7 +207,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 - **Suggested Fix:**
   Check readability before invoking `@xfs.read_dir(resolved)` (e.g., via `@xfs.can_read` if available, or by switching `os_read_dir` / directory population to `@afs.opendir` which raises a quiet `OsError` without calling C `perror("opendir")`).
 
-#### P1-4 `[fidelity]` `[regression]` — `dir_contents_by_id` buckets by mutable directory `mtime`, breaking `(dev, ino)` deduplication whenever a directory is modified
+#### P1-4 `[fidelity]` `[regression]` — **FIXED** (`96ce1d0`, `f40bf20`; `engine/review2_test.mbt`) — `dir_contents_by_id` buckets by mutable directory `mtime`, breaking `(dev, ino)` deduplication whenever a directory is modified
 - **Location:** `engine/dir.mbt:29-32, 69-106` (`load_directory_contents`) — C ref: `.repos/make/src/dir.c:543-600`
 - **Evidence / Repro:**
   To avoid hashing `@xfs.FileIdentity` (which only implements `Eq`), `dir_contents_by_id` is keyed by `os_stat_mtime(dir_name)`. Whenever a recipe or `$(shell)` creates/deletes a file inside a directory, the directory's `mtime` changes; subsequent lookups via an alias (e.g., symlink `link_sub -> sub`, or `sub/.`) miss the old `mtime` bucket and allocate a brand-new `DirectoryContents` with a distinct synthetic inode ID, splitting the cache and leaving stale entries in the old bucket:
@@ -229,7 +229,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 - **Suggested Fix:**
   Store `dir_contents_by_id` as an `Array[(@xfs.FileIdentity, DirectoryContents)]` (since `load_directory_contents` is only called on directory cache misses/invalidations and builds typically touch dozens to a few hundred distinct directories), scanning by `existing_fid == fid` regardless of `mtime`.
 
-#### P1-5 `[wasm]` `[portability]` — `update_file` ↔ `update_file_1` remains recursive; `scripts/wasm/make` still stack-overflows at depth 500 under `ulimit -H -s 8192`
+#### P1-5 `[wasm]` `[portability]` — **FIXED** (`2ad2b94`, `f40bf20`; `engine/review2_test.mbt`) — `update_file` ↔ `update_file_1` remains recursive; `scripts/wasm/make` still stack-overflows at depth 500 under `ulimit -H -s 8192`
 - **Locations:** `engine/remake.mbt:427-443, 950-1099`, `scripts/wasm/make:31-65`
 - **Evidence / Repro:**
   Commit `6467ba2` shrunk stack frames and raised `ulimit -S -s` up to 65,520 KB (passing `--stack-size $((soft - 4096))` to `moonrun`). On macOS (where the hard stack limit is 65,520 KB), depth 10,000 passes; however, in environments with an 8 MB hard stack limit (`ulimit -H -s 8192`, common in locked-down Linux containers/CI), `scripts/wasm/make` sets `--stack-size 4096` and still crashes between depth 450 and 500 (`native` passes depth 2,000 cleanly):
@@ -250,7 +250,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
 
 ### P2 — Minor Edge Cases & Diagnostics
 
-#### P2-1 `[fidelity]` — Duplicate `--temp-stdin` guard off-by-one (`> 0` instead of `>= 0`) leaks the first temporary file
+#### P2-1 `[fidelity]` — **FIXED** (`ff1360d`, `f40bf20`; `engine/review2_test.mbt`) — Duplicate `--temp-stdin` guard off-by-one (`> 0` instead of `>= 0`) leaks the first temporary file
 - **Location:** `engine/main.mbt:1452-1460` — C ref: `.repos/make/src/main.c:3256-3260`
 - **Evidence / Repro:**
   `stdin_offset` initializes to `-1`, and the first `--temp-stdin` sets `stdin_offset.val = 0` (`arr.length() == 0`). Line 1453 checks `if stdin_offset.val > 0`, so a second `--temp-stdin` bypasses the fatal check, overwrites `stdin_offset` to `1`, executes both makefiles, and leaks the first temporary file:
@@ -263,7 +263,7 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
   ```
 - **Suggested Fix:** Change `if stdin_offset.val > 0` to `if stdin_offset.val >= 0` at `engine/main.mbt:1453`.
 
-#### P2-2 `[fidelity]` — `fnmatch_component(..., pathname=true)` does not enforce `FNM_PERIOD` after `/`
+#### P2-2 `[fidelity]` — **FIXED** (`ff1360d`, `f40bf20`; `engine/review2_test.mbt`) — `fnmatch_component(..., pathname=true)` does not enforce `FNM_PERIOD` after `/`
 - **Location:** `engine/dir.mbt:325-435` (`fnmatch_component`, `fnmatch_iter`), called by `engine/ar.mbt:153` (`ar_glob`) — C ref: GNU `fnmatch(..., FNM_PATHNAME | FNM_PERIOD)`
 - **Evidence / Repro:**
   `fnmatch_component` only checks leading `'.'` at index `0` (`name[0] == '.'`), not after `'/'` when `pathname=true`. An archive member `dir/.hidden` is erroneously matched by `$(wildcard lib.a(dir/*))`:
@@ -280,14 +280,14 @@ Every item marked `FIXED` in `REVIEW.md` was re-tested on both `scripts/wasm/mak
   ```
 - **Suggested Fix:** In `fnmatch_iter`, when `pathname && name[ni] == '.' && ni > 0 && name[ni - 1] == '/'`, disallow `*`, `?`, `[...]` (and `*` backtracking over it) from matching `name[ni]`, requiring an explicit `.` or `\.` in `pat`.
 
-#### P2-3 `[fidelity]` — `--jobserver-style=bogus` rejected without `-j`, and POSIX `TZ` strings ignored in `make -p`
+#### P2-3 `[fidelity]` — **FIXED** (`ff1360d`, `f40bf20`; `engine/review2_test.mbt`) — `--jobserver-style=bogus` rejected without `-j`, and POSIX `TZ` strings ignored in `make -p`
 - **Locations:** `engine/main.mbt:2329-2336`, `engine/os.mbt:1486-1506` — C ref: `.repos/make/src/main.c:2191`, `.repos/make/src/file.c` (`localtime`)
 - **Evidence / Repro:**
   1. `scripts/wasm/make --jobserver-style=bogus` (without `-j`) exits `2` with `unknown jobserver auth style 'bogus'`; GNU Make `main.c:2191` only validates `jobserver_style` when `job_slots > 1`.
   2. `TZ=EST5 scripts/wasm/make -p -n` prints UTC time (`10:23:22` instead of `05:23:22`) because `resolve_local_zone()` only loads IANA TZif files and falls back to `@time.utc_zone` on POSIX `STDoffset[DST]` strings.
 - **Suggested Fix:** Guard the `jobserver_style` check with `if job_slots.val != 1U` (or `job_slots.val > 1U`) at `engine/main.mbt:2330`; optionally parse simple POSIX `STD[+-]HH[:MM]` offsets in `resolve_local_zone()`.
 
-#### P2-4 `[fidelity]` `[reliability]` — PID-less PRNG seed for `GmXXXXXX` temp files and non-atomic 0-byte `os_touch_file`
+#### P2-4 `[fidelity]` `[reliability]` — **FIXED** (`ff1360d`, `f40bf20`; `engine/review2_test.mbt`) — PID-less PRNG seed for `GmXXXXXX` temp files and non-atomic 0-byte `os_touch_file`
 - **Locations:** `engine/os.mbt:862-899, 1255-1271, 1300-1378`
 - **Evidence:**
   1. `os_create_output_tmpfile()` / `os_check_tmpdir_writable()` / `os_create_temp_stdin_file()` generate `GmXXXXXX` names using `make_rand()`, which is not mixed with a PID or per-process entropy. Concurrent sub-makes started in the same tick will collide on the same initial sequence (tolerated up to 64 attempts by `CreateNew`, failing under heavy `-O -jN` sub-make bursts).
