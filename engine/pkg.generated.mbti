@@ -287,7 +287,7 @@ pub async fn os_realpath(String) -> String?
 
 pub fn os_remove_file(String) -> Unit raise
 
-pub async fn os_remove_recursive(String) -> Unit
+pub async fn os_remove_recursive(String) -> Unit nocancel
 
 pub fn os_resolve_path(String) -> String
 

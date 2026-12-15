@@ -282,7 +282,7 @@ pub fn os_remove_file(path : String) -> Unit raise {
 
 ///|
 /// Remove a directory recursively (async).
-pub async fn os_remove_recursive(path : String) -> Unit {
+pub async fn os_remove_recursive(path : String) -> Unit nocancel {
   @afs.remove(os_resolve_path(path), recursive=true, allow_missing=true)
 }
 
