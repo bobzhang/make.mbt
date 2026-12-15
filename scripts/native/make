@@ -1,5 +1,22 @@
 #!/bin/sh
-here=$(cd "$(dirname "$0")" && pwd)
+case "$0" in
+  */*)
+    invoked_dir=$(cd "$(dirname "$0")" && pwd)
+    invoked="$invoked_dir/$(basename "$0")"
+    ;;
+  *)
+    invoked=$(command -v "$0" 2>/dev/null || printf '%s\n' "$0")
+    ;;
+esac
+self="$invoked"
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P)
 root=$(cd "$here/../.." && pwd)
 if [ ! -f "$root/_build/native/release/build/cmd/make/make.exe" ]; then
   d="$here"
@@ -11,4 +28,20 @@ if [ ! -f "$root/_build/native/release/build/cmd/make/make.exe" ]; then
     d=$(dirname "$d")
   done
 fi
-exec "$root/_build/native/release/build/cmd/make/make.exe" --mbt-argv0="$here/make" "$@"
+hard=$(ulimit -H -s 2>/dev/null)
+target=""
+case "$hard" in
+  unlimited) target=65520 ;;
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$hard" -gt 65520 ]; then
+      target=65520
+    else
+      target="$hard"
+    fi
+    ;;
+esac
+if [ -n "$target" ]; then
+  ulimit -S -s "$target" 2>/dev/null || true
+fi
+exec "$root/_build/native/release/build/cmd/make/make.exe" --mbt-argv0="$invoked" "$@"

@@ -534,6 +534,10 @@ pub fn os_ar_write_date(String, Int64) -> Result[Unit, String]
 
 pub fn os_args() -> Array[String]
 
+pub fn os_bytes_to_string(Bytes) -> String
+
+pub fn os_bytes_to_string_slice(Bytes, Int32, Int32) -> String
+
 pub async fn os_can_execute(String) -> Bool
 
 pub async fn os_chdir_logical(String) -> Unit
@@ -601,6 +605,8 @@ pub async fn os_spawn_job_process(@async.TaskGroup, @aqueue.Queue[SpawnedResult]
 pub fn os_stat_identity(String) -> @fs.FileIdentity?
 
 pub fn os_stat_mtime(String, follow_symlink? : Bool) -> (Int64, Int32)?
+
+pub fn os_string_to_bytes(String) -> Bytes
 
 pub async fn os_touch_file(String) -> Unit
 

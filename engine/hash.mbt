@@ -108,7 +108,7 @@ fn sum_up_to_nul(
 ///|
 /// C: jhash_string() in hash.c (little-endian).
 pub fn jhash_string(s : String) -> UInt32 {
-  let bytes = string_to_utf8_bytes(s)
+  let bytes = os_string_to_bytes(s)
   let len = bytes.length()
   let mut a = JHASH_INITVAL
   let mut b = JHASH_INITVAL

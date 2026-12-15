@@ -53,10 +53,10 @@ pub fn os_set_cwd(dir : String) -> Unit {
 }
 
 ///|
-/// Resolve a path against the logical cwd. Absolute paths are returned unchanged.
+/// Resolve a path against the logical cwd. Absolute paths and empty paths are returned unchanged.
 pub fn os_resolve_path(path : String) -> String {
   if path.length() == 0 {
-    return os_get_cwd()
+    return ""
   }
   if path[0] == '/' {
     return path
@@ -70,6 +70,160 @@ pub fn os_resolve_path(path : String) -> String {
   } else {
     cwd + "/" + path
   }
+}
+
+///|
+/// Lossless "surrogateescape" decoder (PEP 383): decode `b[start..end]` as UTF-8.
+/// Valid canonical non-surrogate UTF-8 sequences decode normally; every invalid
+/// byte (including overlong, out-of-range, surrogate, and truncated sequences,
+/// byte by byte) decodes to a lone low surrogate `U+DC00 + byte` (`U+DC80..U+DCFF`).
+/// Never calls `unsafe_to_char` and can never trap on any byte sequence.
+pub fn os_bytes_to_string_slice(
+  b : Bytes,
+  start : Int32,
+  end : Int32,
+) -> String {
+  if end <= start {
+    return ""
+  }
+  let out : Array[Byte] = Array(capacity=(end - start) * 2)
+  let mut i = start
+  while i < end {
+    let b0 = b[i].to_int()
+    if b0 < 0x80 {
+      out.push(b0.to_byte())
+      out.push(b'\x00')
+      i += 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF && i + 1 < end {
+      let b1 = b[i + 1].to_int()
+      if (b1 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+        out.push((cp & 0xFF).to_byte())
+        out.push(((cp >> 8) & 0xFF).to_byte())
+        i += 2
+      } else {
+        let cu = 0xDC00 + b0
+        out.push((cu & 0xFF).to_byte())
+        out.push(((cu >> 8) & 0xFF).to_byte())
+        i += 1
+      }
+    } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < end {
+      let b1 = b[i + 1].to_int()
+      let b2 = b[i + 2].to_int()
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+        if cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF) {
+          out.push((cp & 0xFF).to_byte())
+          out.push(((cp >> 8) & 0xFF).to_byte())
+          i += 3
+        } else {
+          let cu = 0xDC00 + b0
+          out.push((cu & 0xFF).to_byte())
+          out.push(((cu >> 8) & 0xFF).to_byte())
+          i += 1
+        }
+      } else {
+        let cu = 0xDC00 + b0
+        out.push((cu & 0xFF).to_byte())
+        out.push(((cu >> 8) & 0xFF).to_byte())
+        i += 1
+      }
+    } else if b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < end {
+      let b1 = b[i + 1].to_int()
+      let b2 = b[i + 2].to_int()
+      let b3 = b[i + 3].to_int()
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x07) << 18) |
+          ((b1 & 0x3F) << 12) |
+          ((b2 & 0x3F) << 6) |
+          (b3 & 0x3F)
+        if cp >= 0x10000 && cp <= 0x10FFFF {
+          let v = cp - 0x10000
+          let hi = 0xD800 | (v >> 10)
+          let lo = 0xDC00 | (v & 0x3FF)
+          out.push((hi & 0xFF).to_byte())
+          out.push(((hi >> 8) & 0xFF).to_byte())
+          out.push((lo & 0xFF).to_byte())
+          out.push(((lo >> 8) & 0xFF).to_byte())
+          i += 4
+        } else {
+          let cu = 0xDC00 + b0
+          out.push((cu & 0xFF).to_byte())
+          out.push(((cu >> 8) & 0xFF).to_byte())
+          i += 1
+        }
+      } else {
+        let cu = 0xDC00 + b0
+        out.push((cu & 0xFF).to_byte())
+        out.push(((cu >> 8) & 0xFF).to_byte())
+        i += 1
+      }
+    } else {
+      let cu = 0xDC00 + b0
+      out.push((cu & 0xFF).to_byte())
+      out.push(((cu >> 8) & 0xFF).to_byte())
+      i += 1
+    }
+  }
+  Bytes::from_array(out[:]).to_unchecked_string()
+}
+
+///|
+/// Lossless "surrogateescape" decode of an entire Bytes buffer to String.
+pub fn os_bytes_to_string(b : Bytes) -> String {
+  os_bytes_to_string_slice(b, 0, b.length())
+}
+
+///|
+/// Inverse of `os_bytes_to_string`: encode a MoonBit String (UTF-16) to UTF-8 Bytes,
+/// restoring lone surrogateescape code units (`U+DC80..U+DCFF`) back to raw bytes
+/// `0x80..0xFF`. Other unpaired surrogates encode as UTF-8 U+FFFD. Never traps.
+pub fn os_string_to_bytes(s : String) -> Bytes {
+  let len = s.length()
+  let out : Array[Byte] = Array(capacity=len)
+  let mut i = 0
+  while i < len {
+    let c = s[i].to_int()
+    if c < 0x80 {
+      out.push(c.to_byte())
+      i += 1
+    } else if c < 0x800 {
+      out.push((0xC0 | (c >> 6)).to_byte())
+      out.push((0x80 | (c & 0x3F)).to_byte())
+      i += 1
+    } else if c >= 0xD800 && c <= 0xDBFF {
+      if i + 1 < len {
+        let c2 = s[i + 1].to_int()
+        if c2 >= 0xDC00 && c2 <= 0xDFFF {
+          let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00)
+          out.push((0xF0 | (cp >> 18)).to_byte())
+          out.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+          out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+          out.push((0x80 | (cp & 0x3F)).to_byte())
+          i += 2
+          continue
+        }
+      }
+      out.push(b'\xEF')
+      out.push(b'\xBF')
+      out.push(b'\xBD')
+      i += 1
+    } else if c >= 0xDC80 && c <= 0xDCFF {
+      out.push((c - 0xDC00).to_byte())
+      i += 1
+    } else if c >= 0xDC00 && c <= 0xDFFF {
+      out.push(b'\xEF')
+      out.push(b'\xBF')
+      out.push(b'\xBD')
+      i += 1
+    } else {
+      out.push((0xE0 | (c >> 12)).to_byte())
+      out.push((0x80 | ((c >> 6) & 0x3F)).to_byte())
+      out.push((0x80 | (c & 0x3F)).to_byte())
+      i += 1
+    }
+  }
+  Bytes::from_array(out[:])
 }
 
 ///|
@@ -102,7 +256,7 @@ pub async fn os_write_stdout_bytes(b : Bytes) -> Unit {
     return
   }
   match stdout_capture.val {
-    Some(sb) => sb.write_string(bytes_to_make_string(b))
+    Some(sb) => sb.write_string(os_bytes_to_string(b))
     None => @stdio.stdout.write(b[:])
   }
 }
@@ -114,7 +268,7 @@ pub async fn os_write_stderr_bytes(b : Bytes) -> Unit {
     return
   }
   match stderr_capture.val {
-    Some(sb) => sb.write_string(bytes_to_make_string(b))
+    Some(sb) => sb.write_string(os_bytes_to_string(b))
     None => @stdio.stderr.write(b[:])
   }
 }
@@ -124,7 +278,12 @@ pub async fn os_write_stderr_bytes(b : Bytes) -> Unit {
 pub async fn os_write_stdout(s : String) -> Unit {
   match stdout_capture.val {
     Some(sb) => sb.write_string(s)
-    None => @stdio.stdout.text.write_string(s)
+    None => {
+      let b = os_string_to_bytes(s)
+      if b.length() > 0 {
+        @stdio.stdout.write(b[:])
+      }
+    }
   }
 }
 
@@ -133,7 +292,12 @@ pub async fn os_write_stdout(s : String) -> Unit {
 pub async fn os_write_stderr(s : String) -> Unit {
   match stderr_capture.val {
     Some(sb) => sb.write_string(s)
-    None => @stdio.stderr.text.write_string(s)
+    None => {
+      let b = os_string_to_bytes(s)
+      if b.length() > 0 {
+        @stdio.stderr.write(b[:])
+      }
+    }
   }
 }
 
@@ -170,6 +334,9 @@ pub fn os_is_not_found(err : Error) -> Bool {
 ///|
 /// Check if a path is executable (resolved against logical cwd).
 pub async fn os_can_execute(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
   @afs.can_execute(os_resolve_path(path)) catch {
     _ => false
   }
@@ -178,12 +345,18 @@ pub async fn os_can_execute(path : String) -> Bool {
 ///|
 /// Check if a path exists (resolved against logical cwd).
 pub fn os_path_exists(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
   @xfs.path_exists(os_resolve_path(path))
 }
 
 ///|
 /// Check if a path is an existing directory (resolved against logical cwd).
 pub fn os_is_dir(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
   @xfs.is_dir(os_resolve_path(path)) catch {
     _ => false
   }
@@ -192,6 +365,9 @@ pub fn os_is_dir(path : String) -> Bool {
 ///|
 /// Check if a path is an existing regular file (resolved against logical cwd).
 pub fn os_is_file(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
   @xfs.is_file(os_resolve_path(path)) catch {
     _ => false
   }
@@ -203,6 +379,9 @@ pub fn os_file_kind(
   path : String,
   follow_symlink~ : Bool = true,
 ) -> @xfs.FileKind? {
+  if path.length() == 0 {
+    return None
+  }
   Some(@xfs.kind(os_resolve_path(path), follow_symlink~)) catch {
     _ => None
   }
@@ -214,6 +393,9 @@ pub fn os_stat_mtime(
   path : String,
   follow_symlink~ : Bool = true,
 ) -> (Int64, Int32)? {
+  if path.length() == 0 {
+    return None
+  }
   try {
     let ts = @xfs.mtime(os_resolve_path(path), follow_symlink~)
     Some((ts.sec(), ts.nsec()))
@@ -225,6 +407,9 @@ pub fn os_stat_mtime(
 ///|
 /// Get file identity (dev/ino) for directory deduplication.
 pub fn os_stat_identity(path : String) -> @xfs.FileIdentity? {
+  if path.length() == 0 {
+    return None
+  }
   @xfs.identity(os_resolve_path(path)) catch {
     _ => None
   }
@@ -234,6 +419,9 @@ pub fn os_stat_identity(path : String) -> @xfs.FileIdentity? {
 /// Read directory entries (resolved against logical cwd).
 /// Returns None if directory cannot be opened.
 pub fn os_read_dir(path : String) -> Array[String]? {
+  if path.length() == 0 {
+    return None
+  }
   try {
     let entries = @xfs.read_dir(os_resolve_path(path))
     let res : Array[String] = Array(capacity=entries.length())
@@ -258,18 +446,22 @@ pub fn OpenReadFile::close(self : OpenReadFile) -> Unit {
 }
 
 ///|
-/// Open a file read-only and read all its text while keeping the fd open until caller closes it.
+/// Open a file read-only and read all its bytes decoded losslessly via surrogateescape,
+/// keeping the fd open until caller closes it.
 pub async fn os_open_and_read_text(path : String) -> (OpenReadFile, String) {
   let f = @afs.open(os_resolve_path(path), mode=ReadOnly)
   errdefer f.close()
-  let txt = f.text.read_all()
-  ({ file: f, }, txt)
+  let raw = f.read_all()
+  ({ file: f, }, os_bytes_to_string(raw))
 }
 
 ///|
 /// Read a single-hop symlink target via `/usr/bin/readlink` (used only when `-L` encounters a symlink).
 pub async fn os_readlink(path : String) -> String? {
   let resolved = os_resolve_path(path)
+  if resolved.length() == 0 {
+    return None
+  }
   let res = @process.run(
     "/usr/bin/readlink",
     [resolved][:],
@@ -283,7 +475,7 @@ pub async fn os_readlink(path : String) -> String? {
   if res.exit_code != 0 {
     return None
   }
-  let raw = res.stdout_text() catch { _ => return None }
+  let raw = os_bytes_to_string(res.stdout_binary())
   let len = raw.length()
   if len > 0 && raw[len - 1] == '\n' {
     Some(str_slice(raw, 0, len - 1))
@@ -293,9 +485,10 @@ pub async fn os_readlink(path : String) -> String? {
 }
 
 ///|
-/// Read entire file as UTF-8 string (async, uses @afs for accurate OsError).
+/// Read entire file decoded losslessly via surrogateescape (async, uses @afs for accurate OsError).
 pub async fn os_read_file_text(path : String) -> String {
-  @afs.read_text(os_resolve_path(path))
+  let raw = @afs.read_binary(os_resolve_path(path))
+  os_bytes_to_string(raw)
 }
 
 ///|
@@ -305,17 +498,18 @@ pub async fn os_read_file_bytes(path : String) -> Bytes {
 }
 
 ///|
-/// Write UTF-8 text to a file (truncate or append; async, uses @afs for accurate OsError).
+/// Write text to a file using lossless surrogateescape inverse encoding (truncate or append; async).
 pub async fn os_write_file_text(
   path : String,
   content : String,
   append~ : Bool = false,
 ) -> Unit {
   let resolved = os_resolve_path(path)
+  let bytes = os_string_to_bytes(content)
   if append {
-    @afs.write_text(resolved, content, append=true, create_mode=OpenOrCreate)
+    @afs.write_binary(resolved, bytes[:], append=true, create_mode=OpenOrCreate)
   } else {
-    @afs.write_text(resolved, content, create_mode=CreateOrTruncate)
+    @afs.write_binary(resolved, bytes[:], create_mode=CreateOrTruncate)
   }
 }
 
@@ -442,10 +636,7 @@ pub async fn os_run_process_collect(
     None =>
       if capture_err {
         match stderr_capture.val {
-          Some(sb) => {
-            let err_txt = res.stderr_text() catch { _ => "" }
-            sb.write_string(err_txt)
-          }
+          Some(sb) => sb.write_string(os_bytes_to_string(res.stderr_binary()))
           None => ()
         }
       }
@@ -491,19 +682,13 @@ pub async fn os_run_process_inherit(
   )
   if capture_out {
     match stdout_capture.val {
-      Some(sb) => {
-        let out_txt = res.stdout_text() catch { _ => "" }
-        sb.write_string(out_txt)
-      }
+      Some(sb) => sb.write_string(os_bytes_to_string(res.stdout_binary()))
       None => ()
     }
   }
   if capture_err {
     match stderr_capture.val {
-      Some(sb) => {
-        let err_txt = res.stderr_text() catch { _ => "" }
-        sb.write_string(err_txt)
-      }
+      Some(sb) => sb.write_string(os_bytes_to_string(res.stderr_binary()))
       None => ()
     }
   }
@@ -602,11 +787,11 @@ pub async fn os_spawn_job_process(
     }
     if !collect_output {
       match (stdout_capture.val, out_bytes) {
-        (Some(sb), Some(b)) => sb.write_string(bytes_to_make_string(b))
+        (Some(sb), Some(b)) => sb.write_string(os_bytes_to_string(b))
         _ => ()
       }
       match (stderr_capture.val, err_bytes) {
-        (Some(sb), Some(b)) => sb.write_string(bytes_to_make_string(b))
+        (Some(sb), Some(b)) => sb.write_string(os_bytes_to_string(b))
         _ => ()
       }
     }
@@ -715,12 +900,17 @@ pub async fn os_touch_file(path : String) -> Unit {
 }
 
 ///|
-/// Logical chdir for `-C`: verifies target is an accessible directory (raising
-/// accurate OsError on ENOENT/ENOTDIR/EACCES) and updates logical cwd to its realpath.
+/// Logical chdir for `-C`: verifies target is a searchable (+x) directory (raising
+/// accurate OsError on ENOENT/ENOTDIR/EACCES without requiring +r permission)
+/// and updates logical cwd to its realpath.
 pub async fn os_chdir_logical(dir : String) -> Unit {
   let resolved = os_resolve_path(dir)
-  let d = @afs.opendir(resolved)
-  d.close()
+  if resolved.length() == 0 {
+    let _ = @afs.kind("")
+    return
+  }
+  let probe = if resolved == "/" { "/." } else { resolved + "/." }
+  let _ = @afs.kind(probe)
   let canonical = @afs.realpath(resolved) catch { _ => resolved }
   logical_cwd.val = normalize_cwd_path(canonical)
 }
@@ -777,7 +967,7 @@ pub async fn os_create_temp_stdin_file(content : Bytes) -> String {
     Some(d) => if d.length() > 0 { d } else { "/tmp" }
     None => "/tmp"
   }
-  let tmpdir = normalize_cwd_path(tmpdir_raw)
+  let tmpdir = normalize_cwd_path(os_resolve_path(tmpdir_raw))
   let hex = "0123456789abcdef"
   for attempt = 0; attempt < 100; attempt = attempt + 1 {
     let r1 = make_rand()

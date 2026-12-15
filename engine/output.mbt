@@ -332,46 +332,6 @@ async fn setup_tmpfile(out : Output) -> Unit {
 }
 
 ///|
-/// Encode a MoonBit String (UTF-16) into UTF-8 Bytes.
-fn string_to_utf8_bytes(s : String) -> Bytes {
-  let out : Array[Byte] = Array(capacity=s.length())
-  let len = s.length()
-  let mut i = 0
-  while i < len {
-    let c = s[i].to_int()
-    if c < 0x80 {
-      out.push(c.to_byte())
-      i += 1
-    } else if c < 0x800 {
-      out.push((0xC0 | (c >> 6)).to_byte())
-      out.push((0x80 | (c & 0x3F)).to_byte())
-      i += 1
-    } else if c >= 0xD800 && c <= 0xDBFF && i + 1 < len {
-      let c2 = s[i + 1].to_int()
-      if c2 >= 0xDC00 && c2 <= 0xDFFF {
-        let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00)
-        out.push((0xF0 | (cp >> 18)).to_byte())
-        out.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
-        out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
-        out.push((0x80 | (cp & 0x3F)).to_byte())
-        i += 2
-      } else {
-        out.push((0xE0 | (c >> 12)).to_byte())
-        out.push((0x80 | ((c >> 6) & 0x3F)).to_byte())
-        out.push((0x80 | (c & 0x3F)).to_byte())
-        i += 1
-      }
-    } else {
-      out.push((0xE0 | (c >> 12)).to_byte())
-      out.push((0x80 | ((c >> 6) & 0x3F)).to_byte())
-      out.push((0x80 | (c & 0x3F)).to_byte())
-      i += 1
-    }
-  }
-  Bytes::from_array(out[:])
-}
-
-///|
 /// C: output_dump() in output.c
 pub async fn output_dump(out : Output) -> Unit {
   if out.chunks.length() == 0 {
@@ -393,7 +353,7 @@ pub async fn output_dump(out : Output) -> Unit {
   if all_stdout {
     let buf : Array[Byte] = []
     if traced {
-      let eb = string_to_utf8_bytes(format_working_directory(true))
+      let eb = os_string_to_bytes(format_working_directory(true))
       for k = 0; k < eb.length(); k = k + 1 {
         buf.push(eb[k])
       }
@@ -401,7 +361,7 @@ pub async fn output_dump(out : Output) -> Unit {
     for ch in out.chunks {
       match ch {
         Str(_, s) => {
-          let sb = string_to_utf8_bytes(s)
+          let sb = os_string_to_bytes(s)
           for k = 0; k < sb.length(); k = k + 1 {
             buf.push(sb[k])
           }
@@ -413,7 +373,7 @@ pub async fn output_dump(out : Output) -> Unit {
       }
     }
     if traced {
-      let lb = string_to_utf8_bytes(format_working_directory(false))
+      let lb = os_string_to_bytes(format_working_directory(false))
       for k = 0; k < lb.length(); k = k + 1 {
         buf.push(lb[k])
       }

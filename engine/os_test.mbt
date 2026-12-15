@@ -1,0 +1,144 @@
+///|
+test "os: surrogateescape decode and encode lossless round-trip" {
+  // 1. Valid ASCII + 2/3/4-byte UTF-8 (including emoji U+1F680)
+  let valid = Bytes::from_array(
+    [
+      b'h', b'i', b' ', b'\xC3', b'\xA9', b' ', b'\xE4', b'\xB8', b'\xAD', b' ',
+      b'\xF0', b'\x9F', b'\x9A', b'\x80',
+    ][:],
+  )
+  let s_valid = @engine.os_bytes_to_string(valid)
+  assert_eq(s_valid, "hi é 中 🚀")
+  assert_eq(@engine.os_string_to_bytes(s_valid), valid)
+
+  // 2. Out-of-range 4-byte UTF-8 (\xF4\x90\x80\x80 = 0x110000) must not trap
+  let oor = Bytes::from_array(
+    [b'\xF4', b'\x90', b'\x80', b'\x80', b'x', b'y', b'z'][:],
+  )
+  let s_oor = @engine.os_bytes_to_string(oor)
+  assert_eq(s_oor.length(), 7)
+  assert_eq(s_oor[0].to_int(), 0xDCF4)
+  assert_eq(s_oor[1].to_int(), 0xDC90)
+  assert_eq(s_oor[2].to_int(), 0xDC80)
+  assert_eq(s_oor[3].to_int(), 0xDC80)
+  assert_eq(@engine.os_string_to_bytes(s_oor), oor)
+
+  // 3. Overlong 2-byte NUL (\xC0\x80) and 3-byte overlong (\xE0\x80\x80)
+  let overlong = Bytes::from_array(
+    [
+      b'\xC0', b'\x80', b'\xE0', b'\x80', b'\x80', b'\xF0', b'\x80', b'\x80', b'\x80',
+    ][:],
+  )
+  let s_ov = @engine.os_bytes_to_string(overlong)
+  assert_eq(s_ov.length(), 9)
+  assert_eq(s_ov[0].to_int(), 0xDCC0)
+  assert_eq(s_ov[1].to_int(), 0xDC80)
+  assert_eq(@engine.os_string_to_bytes(s_ov), overlong)
+
+  // 4. UTF-8 encoded surrogate (\xED\xA0\x80 = U+D800, \xED\xBF\xBF = U+DFFF)
+  let surr = Bytes::from_array(
+    [b'\xED', b'\xA0', b'\x80', b'\xED', b'\xBF', b'\xBF'][:],
+  )
+  let s_surr = @engine.os_bytes_to_string(surr)
+  assert_eq(s_surr.length(), 6)
+  assert_eq(@engine.os_string_to_bytes(s_surr), surr)
+
+  // 5. Raw invalid bytes (\xFF\xFE), truncated sequences, mixed with 4-byte emoji
+  let mixed = Bytes::from_array(
+    [
+      b'\xFF', b'\xFE', b'\xF0', b'\x9F', b'\x9A', b'\x80', b'\xFF', b'\xE2', b'\x82',
+      b'a', b'\xC2',
+    ][:],
+  )
+  let s_mixed = @engine.os_bytes_to_string(mixed)
+  assert_eq(@engine.os_string_to_bytes(s_mixed), mixed)
+
+  // 6. All 256 single bytes round-trip losslessly
+  for b = 0; b < 256; b = b + 1 {
+    let single = Bytes::from_array([b.to_byte()][:])
+    let dec = @engine.os_bytes_to_string(single)
+    assert_eq(dec.length(), 1)
+    if b < 0x80 {
+      assert_eq(dec[0].to_int(), b)
+    } else {
+      assert_eq(dec[0].to_int(), 0xDC00 + b)
+    }
+    assert_eq(@engine.os_string_to_bytes(dec), single)
+  }
+
+  // 7. Surrogateescaped string survives fold_newlines and collapse_continuations
+  let raw_nl = Bytes::from_array(
+    [b'\xFF', b'\xFE', b'a', b'\n', b'b', b'\n'][:],
+  )
+  let s_nl = @engine.os_bytes_to_string(raw_nl)
+  let folded = @engine.fold_newlines(s_nl, true)
+  assert_eq(
+    @engine.os_string_to_bytes(folded),
+    Bytes::from_array([b'\xFF', b'\xFE', b'a', b' ', b'b'][:]),
+  )
+  let cont = @engine.collapse_continuations(s_nl)
+  assert_eq(@engine.os_string_to_bytes(cont), raw_nl)
+}
+
+///|
+async test "os: empty path guards and execute-only chdir (P1-11)" {
+  @engine.reset_globals()
+  assert_eq(@engine.os_resolve_path(""), "")
+  assert_false(@engine.os_path_exists(""))
+  assert_false(@engine.os_is_dir(""))
+  assert_false(@engine.os_is_file(""))
+  assert_true(@engine.os_stat_mtime("") is None)
+  assert_true(@engine.os_read_dir("") is None)
+  assert_false(@engine.os_can_execute(""))
+  // Execute-only (0111) directory allows logical chdir
+  let tmp = "/tmp/mbt_make_test_p1_11_chdir"
+  @engine.os_remove_recursive(tmp)
+  @engine.os_create_dir(tmp)
+  @engine.os_write_file_text(tmp + "/Makefile", "all:\n\t@echo ok\n")
+  let (code_chmod, _) = @engine.os_run_process_collect(
+    "/bin/chmod",
+    ["0111", tmp],
+    @engine.os_get_env_vars(),
+  )
+  assert_eq(code_chmod, 0)
+  let chdir_ok = try {
+    @engine.os_chdir_logical(tmp)
+    true
+  } catch {
+    _ => false
+  }
+  let _ = @engine.os_run_process_collect(
+    "/bin/chmod",
+    ["0755", tmp],
+    @engine.os_get_env_vars(),
+  )
+  @engine.os_remove_recursive(tmp)
+  assert_true(chdir_ok)
+}
+
+///|
+async test "os: relative TMPDIR temp stdin file returns absolute path (P0-3)" {
+  @engine.reset_globals()
+  let base = "/tmp/mbt_make_test_p0_3"
+  @engine.os_remove_recursive(base)
+  @engine.os_create_dir(base)
+  @engine.os_create_dir(base + "/reltmp")
+  @engine.os_create_dir(base + "/sub")
+  @engine.os_chdir_logical(base)
+  let old_tmpdir = @engine.os_get_env_var("TMPDIR")
+  @env.set_env_var("TMPDIR", "reltmp")
+  let tmpfile = @engine.os_create_temp_stdin_file(
+    @engine.os_string_to_bytes("all:\n\t@echo hi\n"),
+  )
+  match old_tmpdir {
+    Some(v) => @env.set_env_var("TMPDIR", v)
+    None => @env.unset_env_var("TMPDIR")
+  }
+  // Returned path must be absolute, so changing logical cwd does not break reading/unlinking it.
+  assert_true(tmpfile.has_prefix("/"))
+  @engine.os_chdir_logical(base + "/sub")
+  let txt = @engine.os_read_file_text(tmpfile)
+  assert_eq(txt, "all:\n\t@echo hi\n")
+  @engine.os_remove_file(tmpfile)
+  @engine.os_remove_recursive(base)
+}

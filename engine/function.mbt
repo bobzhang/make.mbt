@@ -478,19 +478,19 @@ pub fn fold_newlines(input : String, trim_newlines : Bool) -> String {
   if out_len <= 0 {
     return ""
   }
-  let sb = StringBuilder(capacity=out_len)
+  let raw : Array[Byte] = Array(capacity=out_len * 2)
   for k = 0; k < out_len; k = k + 1 {
-    sb.write_char(dst[k].to_int().unsafe_to_char())
+    let cu = dst[k].to_int()
+    raw.push((cu & 0xFF).to_byte())
+    raw.push(((cu >> 8) & 0xFF).to_byte())
   }
-  sb.to_string()
+  Bytes::from_array(raw[:]).to_unchecked_string()
 }
 
 ///|
-/// Convert raw stdout bytes from $(shell) to a string (UTF-8 / Latin-1 fallback, truncating at NUL like C).
+/// Convert raw stdout bytes from $(shell) to a string using lossless surrogateescape,
+/// truncating at the first NUL byte like C's fold_newlines().
 fn bytes_to_make_string(b : Bytes) -> String {
-  // Match C behavior: stop at first NUL byte if any? Actually in GNU Make function.c,
-  // variable_buffer_output takes length `i`, and fold_newlines stops at first '\0'!
-  // Let's decode UTF-8 up to first NUL byte (falling back to byte-by-byte char if invalid UTF-8).
   let blen = b.length()
   let mut nul_idx = blen
   for i = 0; i < blen; i = i + 1 {
@@ -499,55 +499,7 @@ fn bytes_to_make_string(b : Bytes) -> String {
       break
     }
   }
-  let sb = StringBuilder(capacity=nul_idx)
-  let mut i = 0
-  while i < nul_idx {
-    let b0 = b[i].to_int()
-    if b0 < 0x80 {
-      sb.write_char(b0.unsafe_to_char())
-      i += 1
-    } else if (b0 & 0xE0) == 0xC0 && i + 1 < nul_idx {
-      let b1 = b[i + 1].to_int()
-      if (b1 & 0xC0) == 0x80 {
-        let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
-        sb.write_char(cp.unsafe_to_char())
-        i += 2
-      } else {
-        sb.write_char(b0.unsafe_to_char())
-        i += 1
-      }
-    } else if (b0 & 0xF0) == 0xE0 && i + 2 < nul_idx {
-      let b1 = b[i + 1].to_int()
-      let b2 = b[i + 2].to_int()
-      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
-        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-        sb.write_char(cp.unsafe_to_char())
-        i += 3
-      } else {
-        sb.write_char(b0.unsafe_to_char())
-        i += 1
-      }
-    } else if (b0 & 0xF8) == 0xF0 && i + 3 < nul_idx {
-      let b1 = b[i + 1].to_int()
-      let b2 = b[i + 2].to_int()
-      let b3 = b[i + 3].to_int()
-      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
-        let cp = ((b0 & 0x07) << 18) |
-          ((b1 & 0x3F) << 12) |
-          ((b2 & 0x3F) << 6) |
-          (b3 & 0x3F)
-        sb.write_char(cp.unsafe_to_char())
-        i += 4
-      } else {
-        sb.write_char(b0.unsafe_to_char())
-        i += 1
-      }
-    } else {
-      sb.write_char(b0.unsafe_to_char())
-      i += 1
-    }
-  }
-  sb.to_string()
+  os_bytes_to_string_slice(b, 0, nul_idx)
 }
 
 ///|

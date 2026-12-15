@@ -47,33 +47,29 @@ async fn ar_parse_int(
 }
 
 ///|
-/// Decode ASCII/UTF-8 bytes from `data[start .. start+len]`, stopping at NUL.
+/// Decode UTF-8 / surrogateescape bytes from `data[start .. start+len]`, stopping at NUL.
 fn ar_bytes_to_string(data : Bytes, start : Int32, len : Int32) -> String {
-  let sb = StringBuilder(capacity=len)
-  let end = start + len
-  let mut i = start
-  while i < end {
-    let b = data[i].to_int()
-    if b == 0 {
-      break
-    }
-    sb.write_char(b.unsafe_to_char())
-    i += 1
+  let limit = start + len
+  let mut end = start
+  while end < limit && data[end] != b'\x00' {
+    end += 1
   }
-  sb.to_string()
+  os_bytes_to_string_slice(data, start, end)
 }
 
 ///|
 /// Decode NUL-terminated string from namemap buffer starting at `offset`.
 fn ar_namemap_lookup(namemap : Array[Byte], offset : Int32) -> String {
   let n = namemap.length()
-  let sb = StringBuilder()
-  let mut i = offset
-  while i < n && namemap[i] != b'\x00' {
-    sb.write_char(namemap[i].to_int().unsafe_to_char())
-    i += 1
+  let mut end = offset
+  while end < n && namemap[end] != b'\x00' {
+    end += 1
   }
-  sb.to_string()
+  if end <= offset {
+    return ""
+  }
+  let bytes = Bytes::from_array(namemap[offset:end])
+  os_bytes_to_string(bytes)
 }
 
 ///|
