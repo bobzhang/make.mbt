@@ -1,18 +1,18 @@
-name = "dii/make"
+name = "bobzhang/make"
 
 version = "0.1.0"
 
 readme = "README.md"
 
-repository = ""
+repository = "https://github.com/bobzhang/make.mbt"
 
 license = "GPL-3.0-or-later"
 
-keywords = [ "make", "build" ]
+keywords = [ "make", "build", "cli", "wasm" ]
 
 preferred_target = "wasm"
 
-description = "Port of GNU Make 4.4.90 to MoonBit (wasm + native)"
+description = "Port of GNU Make 4.4.90 to MoonBit (wasm + native), runnable via moonx"
 
 import {
   "moonbitlang/x@0.5.10",

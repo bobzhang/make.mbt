@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "dii/make/cmd/make"
+package "bobzhang/make/cmd/make"
 
 // Values
 

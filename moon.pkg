@@ -1,0 +1,7 @@
+import {
+  "bobzhang/make/engine",
+}
+
+supported_targets = "native+wasm"
+
+pkgtype(kind: "executable")

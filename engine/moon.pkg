@@ -12,3 +12,5 @@ import {
 }
 
 max_concurrent_tests = 1
+
+supported_targets = "native+wasm"

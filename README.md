@@ -11,6 +11,15 @@ moon build --release --target native cmd/make
 
 ## Running
 
+Run directly from mooncakes.io via `moonx` (no local clone needed):
+
+```sh
+moonx bobzhang/make -v
+moonx bobzhang/make -C <dir> <target>
+```
+
+Or run locally using the wrapper scripts:
+
 ```sh
 scripts/wasm/make -C <dir> <target>
 scripts/native/make -C <dir> <target>

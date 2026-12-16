@@ -2052,15 +2052,44 @@ pub async fn run_make_main(argv0_in : String, cli_args : Array[String]) -> Unit 
 }
 
 ///|
+async fn resolve_moonrun_binary(env_map : Map[String, String]) -> String {
+  match env_map.get("MOONRUN") {
+    Some(p) => if p.length() > 0 { return p }
+    None => ()
+  }
+  match resolve_program_in_path("moonrun", env_map) {
+    Ok(p) => return p
+    Err(_) => ()
+  }
+  match env_map.get("HOME") {
+    Some(home) =>
+      if home.length() > 0 {
+        let cand = home + "/.moon/bin/moonrun"
+        if os_can_execute(cand) {
+          return cand
+        }
+      }
+    None => ()
+  }
+  "moonrun"
+}
+
+///|
 async fn run_make_main_inner(
   argv0_in : String,
   cli_args : Array[String],
 ) -> Unit {
   let mut argv0 = argv0_in
+  let is_direct_wasm = argv0.has_suffix(".wasm")
   program.val = if argv0.length() == 0 {
     "make"
   } else {
-    extract_basename(argv0)
+    let base = extract_basename(argv0)
+    if is_direct_wasm && base.has_suffix(".wasm") && base.length() > 5 {
+      base[:base.length() - 5].to_owned()
+    } else {
+      base
+    }
   }
 
   let mut current_directory = os_get_cwd()
@@ -2263,7 +2292,15 @@ async fn run_make_main_inner(
   }
 
   // Define MAKE_COMMAND and MAKE (main.c:1864-1866).
-  let _ = define_variable("MAKE_COMMAND", argv0, ODefault, false)
+  // When invoked directly via `moonx` / `moonrun <path.wasm>` without a shell wrapper,
+  // expose `moonrun --no-stack-trace <path.wasm> --` as MAKE_COMMAND so recursive $(MAKE) works.
+  let make_command_val = if is_direct_wasm {
+    let mr = resolve_moonrun_binary(host_env)
+    "\{mr} --no-stack-trace \{argv0} --"
+  } else {
+    argv0
+  }
+  let _ = define_variable("MAKE_COMMAND", make_command_val, ODefault, false)
   let _ = define_variable("MAKE", "$(MAKE_COMMAND)", ODefault, true)
 
   // Set up -*-command-variables-*- and MAKEOVERRIDES (main.c:1868-1918).
@@ -2663,14 +2700,24 @@ async fn run_make_main_inner(
       reexec_env["MAKE_RESTARTS"] = "\{trace_pfx}\{restarts}"
 
       let reexec_cwd = directory_before_chdir.val.unwrap_or(os_get_cwd())
+      let (reexec_prog, reexec_argv) = if is_direct_wasm {
+        let mr = resolve_moonrun_binary(reexec_env)
+        let args : Array[String] = ["--no-stack-trace", argv0, "--"]
+        for a in nargv {
+          args.push(a)
+        }
+        (mr, args)
+      } else {
+        (argv0, nargv)
+      }
       let code = os_run_process_inherit(
-        argv0,
-        nargv,
+        reexec_prog,
+        reexec_argv,
         reexec_env,
         cwd=reexec_cwd,
       ) catch {
         err => {
-          error(None, "\{argv0}: \{os_error_message(err)}")
+          error(None, "\{reexec_prog}: \{os_error_message(err)}")
           temp_stdin_unlink()
           dying.val = true
           raise MakeExit(127)
