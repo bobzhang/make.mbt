@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/make/engine"
 
 import {
@@ -1076,9 +1076,7 @@ pub(all) struct GoalDep {
 }
 pub fn GoalDep::new(name? : String) -> Self
 
-pub struct JobProcessHandle {
-  // private fields
-}
+type JobProcessHandle
 pub fn JobProcessHandle::try_exit_status(Self) -> Int32?
 
 pub(all) struct Nameseq {
@@ -1087,9 +1085,7 @@ pub(all) struct Nameseq {
 }
 pub fn Nameseq::new(String) -> Self
 
-pub struct OpenReadFile {
-  // private fields
-}
+type OpenReadFile
 pub fn OpenReadFile::close(Self) -> Unit
 
 pub struct OsRandFile {
@@ -1156,9 +1152,7 @@ pub struct SpawnedResult {
   stderr_bytes : Bytes?
 }
 
-pub struct StringHashTable[V] {
-  // private fields
-}
+type StringHashTable[V]
 pub fn[V] StringHashTable::clear(Self[V]) -> Unit
 pub fn[V] StringHashTable::format_stats(Self[V]) -> String
 pub fn[V] StringHashTable::get(Self[V], String) -> V?

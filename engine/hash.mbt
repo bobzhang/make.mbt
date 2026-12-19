@@ -252,16 +252,16 @@ priv enum HashSlot[V] {
 
 ///|
 /// C: struct hash_table in hash.h (specialized for STRING_HASH_1 / STRING_HASH_2 / STRING_COMPARE).
-pub struct StringHashTable[V] {
-  priv mut vec : Array[HashSlot[V]]
-  priv mut size : Int32
-  priv mut capacity : Int32
-  priv mut fill : Int32
-  priv mut empty_slots : Int32
-  priv mut rehashes : Int32
-  priv mut collisions : Int64
-  priv mut lookups : Int64
-  priv init_size : Int32
+struct StringHashTable[V] {
+  mut vec : Array[HashSlot[V]]
+  mut size : Int32
+  mut capacity : Int32
+  mut fill : Int32
+  mut empty_slots : Int32
+  mut rehashes : Int32
+  mut collisions : Int64
+  mut lookups : Int64
+  init_size : Int32
 }
 
 ///|
