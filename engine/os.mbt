@@ -590,8 +590,8 @@ pub fn os_read_dir(path : String) -> Array[String]? {
 
 ///|
 /// Opaque open read-only file handle (kept open across eval_makefile to match GNU fopen semantics).
-pub struct OpenReadFile {
-  priv file : @afs.File
+struct OpenReadFile {
+  file : @afs.File
 }
 
 ///|
@@ -1181,8 +1181,8 @@ pub async fn os_run_process_inherit(
 
 ///|
 /// Opaque handle to a spawned child process (exposes non-blocking exit status query for cleanup).
-pub struct JobProcessHandle {
-  priv proc : @process.Process
+struct JobProcessHandle {
+  proc : @process.Process
 }
 
 ///|
