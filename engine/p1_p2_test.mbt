@@ -191,7 +191,7 @@ async test "p2-1: directory cache deduplicates aliases by (dev, ino)" {
 async test "p2-2, p2-3, p2-4, p2-5: output_set, --debug lines, parse_numeric, expand, reset" {
   // P2-4: output_set sets output_context to None when !syncout
   @engine.reset_globals()
-  let out_nosync = @engine.Output::new()
+  let out_nosync = @engine.Output()
   @engine.output_sync.val = @engine.OUTPUT_SYNC_NONE
   @engine.output_init(out_nosync)
   @engine.output_set(out_nosync)

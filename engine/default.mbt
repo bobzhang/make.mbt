@@ -199,8 +199,8 @@ pub fn install_default_suffix_rules() -> Unit {
       file_set_cmds(
         f,
         Some(
-          Commands::new(
-            Floc::new(None, 0UL),
+          Commands(
+            Floc(None, 0UL),
             cmd_text,
             recipe_prefix=RECIPEPREFIX_DEFAULT,
           ),

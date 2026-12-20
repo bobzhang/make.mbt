@@ -79,7 +79,7 @@ async test "read: conditionals (ifeq/ifneq/ifdef/ifndef/else if/nested/in-recipe
       #|endif
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
 
   let f_all = @engine.lookup_file("all").unwrap()
@@ -131,7 +131,7 @@ async test "read: define/endef flavors, nested define, modifiers, undefine, RECI
       #|	echo tab prefix
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
 
   assert_eq(@engine.allocated_expand_variable("REC_VAR"), "line1 after\nline2")
@@ -183,7 +183,7 @@ async test "read: grouped targets (&:, &::), double-colon, order-only, static pa
       #|	yacc $<
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
 
   // foo&: without whitespace
@@ -260,7 +260,7 @@ async test "read: target-specific and pattern-specific variables (GNU targetvars
       #|QVAR = global_q
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
 
   // Target one & two
@@ -356,7 +356,7 @@ async test "read: .SECONDEXPANSION with automatic vars, target/pattern vars, and
       #|t1.o t2.o: %.o: %.c $$(addsuffix .h,%)
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   assert_true(@engine.second_expansion.val)
   @engine.snap_deps()
@@ -457,7 +457,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   let mut caught = false
   @engine.eval_buffer(
     "just some random text\n",
-    Some(@engine.Floc::new(Some("Makefile"), 3UL)),
+    Some(@engine.Floc(Some("Makefile"), 3UL)),
   ) catch {
     @engine.MakeExit(code) => {
       assert_eq(code, @engine.MAKE_FAILURE)
@@ -475,7 +475,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   caught = false
   @engine.eval_buffer(
     "        echo hi\n",
-    Some(@engine.Floc::new(Some("Makefile"), 4UL)),
+    Some(@engine.Floc(Some("Makefile"), 4UL)),
   ) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
@@ -490,10 +490,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   @engine.reset_globals()
   @engine.start_output_capture()
   caught = false
-  @engine.eval_buffer(
-    "ifeq(a,a)\n",
-    Some(@engine.Floc::new(Some("Makefile"), 2UL)),
-  ) catch {
+  @engine.eval_buffer("ifeq(a,a)\n", Some(@engine.Floc(Some("Makefile"), 2UL))) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
   }
@@ -509,7 +506,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   caught = false
   @engine.eval_buffer(
     "\techo orphan\n",
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   ) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
@@ -526,7 +523,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   caught = false
   @engine.eval_buffer(
     "%.o: %.o: %.c\n",
-    Some(@engine.Floc::new(Some("Makefile"), 5UL)),
+    Some(@engine.Floc(Some("Makefile"), 5UL)),
   ) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
@@ -541,10 +538,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   @engine.reset_globals()
   @engine.start_output_capture()
   caught = false
-  @engine.eval_buffer(
-    "a b &:\n",
-    Some(@engine.Floc::new(Some("Makefile"), 6UL)),
-  ) catch {
+  @engine.eval_buffer("a b &:\n", Some(@engine.Floc(Some("Makefile"), 6UL))) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
   }
@@ -560,7 +554,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   caught = false
   @engine.eval_buffer(
     "ifeq (1,1)\nX = 1\n",
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   ) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
@@ -574,10 +568,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   @engine.snap_deps()
   @engine.start_output_capture()
   caught = false
-  @engine.eval_buffer(
-    "late: dep\n",
-    Some(@engine.Floc::new(Some("Makefile"), 9UL)),
-  ) catch {
+  @engine.eval_buffer("late: dep\n", Some(@engine.Floc(Some("Makefile"), 9UL))) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
   }
@@ -593,7 +584,7 @@ async test "read: exact GNU Make error messages and diagnostics" {
   caught = false
   @engine.eval_buffer(
     "dup: a\ndup:: b\n",
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   ) catch {
     @engine.MakeExit(_) => caught = true
     err => raise err
@@ -622,7 +613,7 @@ async test "read: escaping, .POSIX continuations, BOM/CRLF, no-target rules, .DE
       #|	echo default_cmd
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   let f_pct = @engine.lookup_file("foo%bar").unwrap()
   assert_true(f_pct.is_target)
@@ -652,7 +643,7 @@ async test "read: escaping, .POSIX continuations, BOM/CRLF, no-target rules, .DE
       #|   b
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   assert_true(@engine.posix_pedantic.val)
   assert_eq(@engine.allocated_expand_variable("CC"), "c99")
@@ -672,7 +663,7 @@ async test "read: escaping, .POSIX continuations, BOM/CRLF, no-target rules, .DE
       #|	echo badcmd
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   let (_, warns) = @engine.stop_output_capture()
   assert_true(warns.contains("warning: overriding recipe for target 't1'"))
@@ -713,7 +704,7 @@ async test "read: escaping, .POSIX continuations, BOM/CRLF, no-target rules, .DE
     @engine.reset_globals()
     @engine.start_output_capture()
     let mut caught = false
-    @engine.eval_buffer(src, Some(@engine.Floc::new(Some("Makefile"), 1UL))) catch {
+    @engine.eval_buffer(src, Some(@engine.Floc(Some("Makefile"), 1UL))) catch {
       @engine.MakeExit(code) => {
         assert_eq(code, @engine.MAKE_FAILURE)
         caught = true

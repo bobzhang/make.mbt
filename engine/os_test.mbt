@@ -262,7 +262,7 @@ async test "read: -include self-recursion immediately fatals with Too many open 
   let _ = @engine.eval_makefile("Makefile", 0) catch {
     @engine.MakeExit(c) => {
       fatal_code = Some(c)
-      @engine.GoalDep::new()
+      @engine.GoalDep()
     }
     err => raise err
   }

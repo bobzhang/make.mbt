@@ -26,7 +26,7 @@ pub(all) struct Commands {
 }
 
 ///|
-pub fn Commands::new(
+pub fn Commands::Commands(
   fileinfo : Floc,
   commands : String,
   recipe_prefix~ : Int32 = RECIPEPREFIX_DEFAULT,

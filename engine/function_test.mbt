@@ -287,7 +287,7 @@ async test "function: foreach, let, call, value, eval, origin, flavor" {
 ///|
 async test "function: info, warning, error, syntax errors" {
   @engine.reset_globals()
-  @engine.reading_file.val = Some(@engine.Floc::new(Some("Demo.mk"), 4UL))
+  @engine.reading_file.val = Some(@engine.Floc(Some("Demo.mk"), 4UL))
   @engine.start_output_capture()
   assert_eq(@engine.expand_string("$(info hello info)"), "")
   assert_eq(@engine.expand_string("$(warning watch out)"), "")

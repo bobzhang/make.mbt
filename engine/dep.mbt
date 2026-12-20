@@ -49,7 +49,7 @@ pub(all) struct Nameseq {
 }
 
 ///|
-pub fn Nameseq::new(name : String) -> Nameseq {
+pub fn Nameseq::Nameseq(name : String) -> Nameseq {
   { next: None, name, }
 }
 
@@ -72,7 +72,7 @@ pub(all) struct Dep {
 }
 
 ///|
-pub fn Dep::new(name? : String) -> Dep {
+pub fn Dep::Dep(name? : String) -> Dep {
   {
     next: None,
     name,
@@ -112,7 +112,7 @@ pub(all) struct GoalDep {
 }
 
 ///|
-pub fn GoalDep::new(name? : String) -> GoalDep {
+pub fn GoalDep::GoalDep(name? : String) -> GoalDep {
   {
     next: None,
     name,
@@ -304,7 +304,7 @@ pub async fn parse_file_seq_deps(
   let mut p = start
 
   let emit = fn(nm : String) {
-    let d = Dep::new(name=pfx + nm)
+    let d = Dep(name=pfx + nm)
     if found_wait {
       d.wait_here = true
       found_wait = false
@@ -458,7 +458,7 @@ pub async fn parse_file_seq_ns(
   let mut tail : Nameseq? = None
   let mut cur = deps
   while cur is Some(d) {
-    let ns = Nameseq::new(dep_name(d))
+    let ns = Nameseq(dep_name(d))
     match tail {
       None => {
         head = Some(ns)

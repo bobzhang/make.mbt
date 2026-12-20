@@ -266,7 +266,9 @@ struct StringHashTable[V] {
 
 ///|
 /// C: hash_init() in hash.c
-pub fn[V] StringHashTable::new(initial_size : Int32) -> StringHashTable[V] {
+pub fn[V] StringHashTable::StringHashTable(
+  initial_size : Int32,
+) -> StringHashTable[V] {
   let sz = round_up_2(initial_size)
   {
     vec: Array::make(sz, Empty),

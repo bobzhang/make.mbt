@@ -98,7 +98,7 @@ pub(all) struct Floc {
 }
 
 ///|
-pub fn Floc::new(
+pub fn Floc::Floc(
   filenm : String?,
   lineno : UInt64,
   offset~ : UInt64 = 0UL,
@@ -231,7 +231,7 @@ pub struct Output {
 }
 
 ///|
-pub fn Output::new() -> Output {
+pub fn Output::Output() -> Output {
   {
     syncout: output_sync.val != OUTPUT_SYNC_NONE,
     initialized: false,

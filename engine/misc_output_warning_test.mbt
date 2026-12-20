@@ -69,11 +69,11 @@ async test "output: message, error, fatal, and makelevel formatting" {
   @engine.makelevel.val = 2U
   @engine.error(None, "nested")
   @engine.error(
-    Some(@engine.Floc::new(Some("Makefile"), 10UL, offset=2UL)),
+    Some(@engine.Floc(Some("Makefile"), 10UL, offset=2UL)),
     "bad line",
   )
   let mut exit_code = -1
-  @engine.fatal(Some(@engine.Floc::new(Some("Makefile"), 5UL)), "kaboom") catch {
+  @engine.fatal(Some(@engine.Floc(Some("Makefile"), 5UL)), "kaboom") catch {
     @engine.MakeExit(code) => exit_code = code
     err => raise err
   }
@@ -117,7 +117,7 @@ async test "warning: decode_warn_actions, encode_warn_flag, and .WARNINGS" {
 
   // Reset and test via .WARNINGS variable (flocp = Some).
   @engine.reset_globals()
-  let floc = Some(@engine.Floc::new(Some("Makefile"), 3UL))
+  let floc = Some(@engine.Floc(Some("Makefile"), 3UL))
   let _ = @engine.do_variable_definition(
     floc,
     ".WARNINGS",

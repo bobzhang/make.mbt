@@ -293,7 +293,7 @@ async fn pattern_search_install_rule(
       None => ()
     }
 
-    let dep = Dep::new()
+    let dep = Dep()
     dep.ignore_mtime = pat.ignore_mtime
     dep.is_explicit = pat.is_explicit
     dep.ignore_automatic_vars = pat.ignore_automatic_vars
@@ -358,7 +358,7 @@ async fn pattern_search_install_rule(
         let t = rule.targets[ti]
         let pct = rule.percent_idxs[ti]
         let nm = str_slice(t, 0, pct) + full_stem + rule.suffixes[ti]
-        let new_dep = Dep::new(name=nm)
+        let new_dep = Dep(name=nm)
         let nf = enter_file(nm)
         new_dep.file = Some(nf)
         new_dep.next = file.also_make
@@ -763,7 +763,7 @@ async fn pattern_search(
                     )
                   }
                 }
-                let int_file = File::new(dname)
+                let int_file = File(dname)
                 if pattern_search(
                     int_file,
                     false,
@@ -1118,7 +1118,7 @@ async fn pattern_search(
               }
             }
 
-            let int_file = File::new(dname)
+            let int_file = File(dname)
             if pattern_search(
                 int_file,
                 false,

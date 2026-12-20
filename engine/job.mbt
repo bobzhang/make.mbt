@@ -1564,7 +1564,7 @@ pub async fn new_job(file : File) -> Unit {
     recursive: false,
     jobslot: false,
     dontcare: file.dontcare,
-    output: Output::new(),
+    output: Output(),
   }
 
   // Start saving output in case recipe expansion uses $(info ...), $(shell ...), etc.

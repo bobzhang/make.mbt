@@ -268,7 +268,7 @@ async test "variable: target-specific, private, appending, and pattern-specific 
   )
 
   // Parent target with appending CFLAGS and private PRIV
-  let parent = @engine.TargetVars::new("all")
+  let parent = @engine.TargetVars("all")
   @engine.initialize_file_variables(parent, true)
   let (sv1, _) = @engine.install_file_context(parent, false)
   let _ = @engine.try_variable_definition(
@@ -287,7 +287,7 @@ async test "variable: target-specific, private, appending, and pattern-specific 
   @engine.restore_file_context(sv1, None, false)
 
   // Child target inheriting from parent, also appending CFLAGS
-  let child = @engine.TargetVars::new("foobar.o")
+  let child = @engine.TargetVars("foobar.o")
   child.parent = Some(parent)
   @engine.initialize_file_variables(child, true)
   let (sv2, _) = @engine.install_file_context(child, false)
@@ -318,7 +318,7 @@ async test "variable: target-specific, private, appending, and pattern-specific 
   @engine.initialize_file_variables(child, false)
 
   // Also test "foo.o": in GNU Make '%' requires non-empty stem, so foo%.o does NOT match foo.o!
-  let short_child = @engine.TargetVars::new("foo.o")
+  let short_child = @engine.TargetVars("foo.o")
   @engine.initialize_file_variables(short_child, false)
 
   assert_eq(
@@ -410,7 +410,7 @@ async test "variable: special vars (.VARIABLES, .RECIPEPREFIX) and target_enviro
 ///|
 async test "variable: merge_variable_set_lists, double_colon, and target_environment for target" {
   @engine.reset_globals()
-  let t1 = @engine.TargetVars::new("dc")
+  let t1 = @engine.TargetVars("dc")
   @engine.initialize_file_variables(t1, true)
   let (sv1, _) = @engine.install_file_context(t1, false)
   let _ = @engine.try_variable_definition(
@@ -429,7 +429,7 @@ async test "variable: merge_variable_set_lists, double_colon, and target_environ
   @engine.restore_file_context(sv1, None, false)
 
   // Second double-colon entry inherits from root double-colon target.
-  let t2 = @engine.TargetVars::new("dc")
+  let t2 = @engine.TargetVars("dc")
   t2.double_colon = Some(t1)
   @engine.initialize_file_variables(t2, true)
   assert_eq(@engine.expand_string_for_file("$(A)", Some(t2)), "from_root")

@@ -374,11 +374,7 @@ pub async fn install_pattern_rule(p : Pspec, terminal : Bool) -> Unit {
   if new_pattern_rule(r, false) {
     r.terminal = terminal
     r.cmds = Some(
-      Commands::new(
-        Floc::new(None, 0UL),
-        p.commands,
-        recipe_prefix=RECIPEPREFIX_DEFAULT,
-      ),
+      Commands(Floc(None, 0UL), p.commands, recipe_prefix=RECIPEPREFIX_DEFAULT),
     )
   }
 }
@@ -396,7 +392,7 @@ fn convert_suffix_rule(
   }
   let deps : Dep? = match source {
     None => None
-    Some(s) => Some(Dep::new(name="%" + s))
+    Some(s) => Some(Dep(name="%" + s))
   }
   create_pattern_rule([tname], [tpct], false, deps, cmds, false)
 }

@@ -146,12 +146,7 @@ async test "file: enter_file, lookup_file, rename_file, special targets, snap_de
   f2.precious = true
   @engine.file_set_cmds(
     f1,
-    Some(
-      @engine.Commands::new(
-        @engine.Floc::new(Some("Makefile"), 5UL),
-        "echo hi\n",
-      ),
-    ),
+    Some(@engine.Commands(@engine.Floc(Some("Makefile"), 5UL), "echo hi\n")),
   )
   @engine.rename_file(f1, "dir/foo.o")
   let merged = @engine.check_renamed(f1)
@@ -163,7 +158,7 @@ async test "file: enter_file, lookup_file, rename_file, special targets, snap_de
   // set_command_state propagates to also_make without downgrading
   let g1 = @engine.enter_file("g1")
   let g2 = @engine.enter_file("g2")
-  let am = @engine.Dep::new(name="g2")
+  let am = @engine.Dep(name="g2")
   am.file = Some(g2)
   g1.also_make = Some(am)
   g2.command_state = @engine.CsRunning
@@ -193,7 +188,7 @@ async test "file: enter_file, lookup_file, rename_file, special targets, snap_de
       #|keep.o mid.o sec.o noint.o low.o quiet ign:
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   @engine.snap_deps()
 
@@ -280,7 +275,7 @@ async test "commands: automatic variables ($@, $<, $%, $*, $?, $^, $+, $|, D/F) 
       #|	  tmp2
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   let f = @engine.lookup_file("dir/app.o").unwrap()
   // Mark src/b.c as changed for $?
@@ -382,8 +377,8 @@ async test "commands: automatic variables ($@, $<, $%, $*, $?, $^, $+, $|, D/F) 
 
   // chop_commands with .ONESHELL
   @engine.one_shell.val = true
-  let os_cmds = @engine.Commands::new(
-    @engine.Floc::new(Some("Makefile"), 10UL),
+  let os_cmds = @engine.Commands(
+    @engine.Floc(Some("Makefile"), 10UL),
     "@echo line1\necho line2\n",
   )
   @engine.chop_commands(Some(os_cmds))
@@ -412,7 +407,7 @@ async test "rule & default: built-in defaults, suffix rule conversion, terminal 
       #|	term $< > $@
       #|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   @engine.finalize_database()
 
@@ -474,7 +469,7 @@ async test "vpath: selective vpath, VPATH, GPATH, clearing, and real directory s
       $|GPATH = \{tmp}/gen
       $|
     ),
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   @engine.build_vpath_lists()
 
@@ -517,7 +512,7 @@ async test "load: stubbed load and -load behavior" {
   // -load should not fail
   @engine.eval_buffer(
     "-load myplugin.so\nload: dep\n\techo target named load\n",
-    Some(@engine.Floc::new(Some("Makefile"), 1UL)),
+    Some(@engine.Floc(Some("Makefile"), 1UL)),
   )
   assert_true(@engine.lookup_file("myplugin.so").unwrap().loaded)
   // Target named "load" is still allowed
@@ -530,7 +525,7 @@ async test "load: stubbed load and -load behavior" {
   let mut caught = false
   @engine.eval_buffer(
     "load myplugin.so\n",
-    Some(@engine.Floc::new(Some("Makefile"), 7UL)),
+    Some(@engine.Floc(Some("Makefile"), 7UL)),
   ) catch {
     @engine.MakeExit(code) => {
       assert_eq(code, @engine.MAKE_FAILURE)
