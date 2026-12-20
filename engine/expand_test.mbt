@@ -133,7 +133,7 @@ async test "expand: recursion detection and unterminated reference" {
 async test "expand: undefined variable warnings" {
   @engine.reset_globals()
   @engine.decode_warn_actions("undefined-var:warn", None)
-  @engine.reading_file.val = Some(@engine.Floc::new(Some("Test.mk"), 7UL))
+  @engine.reading_file.val = Some(@engine.Floc(Some("Test.mk"), 7UL))
   @engine.start_output_capture()
   let res = @engine.expand_string("$(NO_SUCH_VAR)-$(MAKECMDGOALS)-$(VPATH)")
   let (_, err_out) = @engine.stop_output_capture()

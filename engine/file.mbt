@@ -123,7 +123,7 @@ pub(all) struct File {
 }
 
 ///|
-pub fn File::new(name : String) -> File {
+pub fn File::File(name : String) -> File {
   let f : File = {
     name,
     hname: name,
@@ -136,7 +136,7 @@ pub fn File::new(name : String) -> File {
     prev: None,
     last: None,
     renamed: None,
-    vars: TargetVars::new(name),
+    vars: TargetVars(name),
     parent: None,
     double_colon: None,
     last_mtime: UNKNOWN_MTIME,
@@ -232,7 +232,7 @@ pub async fn define_variable_for_file(
 /// Uses GNU Make's open-addressed StringHashTable (initial size 1000 -> 1024 slots)
 /// so iteration order (remove_intermediates, --print-targets, build_target_list)
 /// matches GNU Make byte-for-byte.
-let files_table : StringHashTable[File] = StringHashTable::new(1000)
+let files_table : StringHashTable[File] = StringHashTable(1000)
 
 ///|
 let rehashed_files : Array[File] = []
@@ -330,7 +330,7 @@ pub fn enter_file(name : String) -> File {
         f
       } else {
         // Double-colon entry already exists; create a new entry chained via prev.
-        let nf = File::new(name)
+        let nf = File(name)
         file_set_double_colon(nf, Some(f))
         match f.last {
           Some(l) => l.prev = Some(nf)
@@ -340,7 +340,7 @@ pub fn enter_file(name : String) -> File {
         nf
       }
     None => {
-      let nf = File::new(name)
+      let nf = File(name)
       files_table.set(name, nf)
       nf
     }

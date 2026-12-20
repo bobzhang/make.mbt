@@ -107,7 +107,7 @@ pub(all) struct Variable {
 }
 
 ///|
-pub fn Variable::new(name : String, value : String) -> Variable {
+pub fn Variable::Variable(name : String, value : String) -> Variable {
   {
     name,
     value,
@@ -134,7 +134,7 @@ pub struct VariableSet {
 }
 
 ///|
-pub fn VariableSet::new() -> VariableSet {
+pub fn VariableSet::VariableSet() -> VariableSet {
   { table: Map([]), }
 }
 
@@ -171,7 +171,7 @@ pub(all) struct TargetVars {
 }
 
 ///|
-pub fn TargetVars::new(name : String) -> TargetVars {
+pub fn TargetVars::TargetVars(name : String) -> TargetVars {
   {
     name,
     variables: None,
@@ -197,7 +197,7 @@ let last_variables_changenum : Ref[UInt64] = { val: 0UL, }
 let pattern_vars : Ref[PatternVar?] = { val: None, }
 
 ///|
-let global_variable_set : Ref[VariableSet] = { val: VariableSet::new(), }
+let global_variable_set : Ref[VariableSet] = { val: VariableSet(), }
 
 ///|
 let global_setlist : Ref[VariableSetList] = {
@@ -312,7 +312,7 @@ pub fn create_pattern_var(target : String, percent_idx : Int32) -> PatternVar {
     prefix_len: percent_idx,
     suffix,
     len,
-    variable: Variable::new("", ""),
+    variable: Variable("", ""),
   }
   match pattern_vars.val {
     None => pattern_vars.val = Some(p)
@@ -442,7 +442,7 @@ pub async fn define_variable_in_set(
       v
     }
     None => {
-      let v = Variable::new(name, value)
+      let v = Variable(name, value)
       v.fileinfo = match flocp {
         Some(fl) => Some(fl.copy())
         None => None
@@ -624,7 +624,7 @@ pub fn define_local_auto_variable_sync(
       v
     }
     None => {
-      let v = Variable::new(name, value)
+      let v = Variable(name, value)
       v.origin = OAutomatic
       set.table[name] = v
       v
@@ -714,7 +714,7 @@ pub async fn lookup_variable_for_file(
 pub fn create_new_variable_set() -> VariableSetList {
   {
     next: Some(current_variable_set_list.val),
-    set: VariableSet::new(),
+    set: VariableSet(),
     next_is_parent: false,
   }
 }
@@ -771,7 +771,7 @@ pub async fn initialize_file_variables(
       None => {
         let created : VariableSetList = {
           next: None,
-          set: VariableSet::new(),
+          set: VariableSet(),
           next_is_parent: false,
         }
         f.variables = Some(created)
@@ -1343,7 +1343,7 @@ pub async fn assign_variable_definition(
       if expanded_name.length() == 0 {
         fatal(flocp, "empty variable name")
       }
-      let v = Variable::new(expanded_name, parsed.value)
+      let v = Variable(expanded_name, parsed.value)
       v.fileinfo = match flocp {
         Some(fl) => Some(fl.copy())
         None => None
@@ -1591,7 +1591,7 @@ pub async fn reset_variable_globals(init_defaults~ : Bool = true) -> Unit {
   for i = 0; i < 256; i = i + 1 {
     last_pattern_vars[i] = None
   }
-  let gset = VariableSet::new()
+  let gset = VariableSet()
   global_variable_set.val = gset
   let gsl : VariableSetList = { next: None, set: gset, next_is_parent: false, }
   global_setlist.val = gsl

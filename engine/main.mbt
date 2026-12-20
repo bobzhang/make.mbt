@@ -1003,7 +1003,7 @@ async fn handle_non_switch_argument(
         let fname = expand_command_line_file(arg)
         let f = enter_file(fname)
         f.cmd_target = true
-        let g = GoalDep::new()
+        let g = GoalDep()
         g.file = Some(f)
         match goals_tail.val {
           None => {
@@ -2779,7 +2779,7 @@ async fn run_make_main_inner(
           }
           match f_opt {
             Some(f) => {
-              let g = GoalDep::new()
+              let g = GoalDep()
               g.file = Some(f)
               goals_head.val = Some(g)
               goals_tail.val = Some(g)

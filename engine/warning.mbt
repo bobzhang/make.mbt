@@ -58,7 +58,7 @@ pub struct WarningData {
 }
 
 ///|
-fn WarningData::new() -> WarningData {
+fn WarningData::WarningData() -> WarningData {
   { global: WUnset, actions: FixedArray::make(WT_MAX, WUnset), }
 }
 
@@ -72,7 +72,7 @@ fn WarningData::clear(self : WarningData) -> Unit {
 
 ///|
 fn WarningData::copy(self : WarningData) -> WarningData {
-  let d = WarningData::new()
+  let d = WarningData()
   d.global = self.global
   for i = 0; i < WT_MAX; i = i + 1 {
     d.actions[i] = self.actions[i]
@@ -84,13 +84,13 @@ fn WarningData::copy(self : WarningData) -> WarningData {
 let warnings : FixedArray[WarningAction] = FixedArray::make(WT_MAX, WIgnore)
 
 ///|
-let warn_default : WarningData = WarningData::new()
+let warn_default : WarningData = WarningData()
 
 ///|
-let warn_variable : WarningData = WarningData::new()
+let warn_variable : WarningData = WarningData()
 
 ///|
-let warn_flag : WarningData = WarningData::new()
+let warn_flag : WarningData = WarningData()
 
 ///|
 let w_action_names : FixedArray[String] = ["", "ignore", "warn", "error"]

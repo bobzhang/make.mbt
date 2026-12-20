@@ -984,7 +984,7 @@ pub(all) struct Commands {
   mut recipe_prefix : Int32
   mut any_recurse : Bool
 }
-pub fn Commands::new(Floc, String, recipe_prefix? : Int32) -> Self
+pub fn Commands::Commands(Floc, String, recipe_prefix? : Int32) -> Self
 
 pub(all) struct Dep {
   mut next : Dep?
@@ -1001,7 +1001,7 @@ pub(all) struct Dep {
   mut is_explicit : Bool
   mut wait_here : Bool
 }
-pub fn Dep::new(name? : String) -> Self
+pub fn Dep::Dep(name? : String) -> Self
 
 pub(all) struct File {
   mut name : String
@@ -1046,15 +1046,15 @@ pub(all) struct File {
   mut snapped : Bool
   mut suffix : Bool
 }
-pub fn File::new(String) -> Self
+pub fn File::File(String) -> Self
 
 pub(all) struct Floc {
   filenm : String?
   mut lineno : UInt64
   mut offset : UInt64
 }
+pub fn Floc::Floc(String?, UInt64, offset? : UInt64) -> Self
 pub fn Floc::copy(Self) -> Self
-pub fn Floc::new(String?, UInt64, offset? : UInt64) -> Self
 
 pub(all) struct GoalDep {
   mut next : GoalDep?
@@ -1074,7 +1074,7 @@ pub(all) struct GoalDep {
   mut floc : Floc?
   mut shuf_idx : Int32
 }
-pub fn GoalDep::new(name? : String) -> Self
+pub fn GoalDep::GoalDep(name? : String) -> Self
 
 type JobProcessHandle
 pub fn JobProcessHandle::try_exit_status(Self) -> Int32?
@@ -1083,7 +1083,7 @@ pub(all) struct Nameseq {
   mut next : Nameseq?
   mut name : String
 }
-pub fn Nameseq::new(String) -> Self
+pub fn Nameseq::Nameseq(String) -> Self
 
 type OpenReadFile
 pub fn OpenReadFile::close(Self) -> Unit
@@ -1103,7 +1103,7 @@ pub struct Output {
   mut combined : Bool
   // private fields
 }
-pub fn Output::new() -> Self
+pub fn Output::Output() -> Self
 
 pub struct ParsedVarDef {
   raw_name : String
@@ -1153,11 +1153,11 @@ pub struct SpawnedResult {
 }
 
 type StringHashTable[V]
+pub fn[V] StringHashTable::StringHashTable(Int32) -> Self[V]
 pub fn[V] StringHashTable::clear(Self[V]) -> Unit
 pub fn[V] StringHashTable::format_stats(Self[V]) -> String
 pub fn[V] StringHashTable::get(Self[V], String) -> V?
 pub fn[V] StringHashTable::length(Self[V]) -> Int32
-pub fn[V] StringHashTable::new(Int32) -> Self[V]
 pub fn[V] StringHashTable::remove(Self[V], String) -> Unit
 pub fn[V] StringHashTable::set(Self[V], String, V) -> Unit
 pub fn[V] StringHashTable::values_in_hash_order(Self[V]) -> Array[V]
@@ -1171,7 +1171,7 @@ pub(all) struct TargetVars {
   mut double_colon : TargetVars?
   mut cmds_fileinfo : Floc?
 }
-pub fn TargetVars::new(String) -> Self
+pub fn TargetVars::TargetVars(String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum UpdateStatus {
@@ -1198,7 +1198,7 @@ pub(all) struct Variable {
   mut origin : VariableOrigin
   mut export_mode : VariableExport
 }
-pub fn Variable::new(String, String) -> Self
+pub fn Variable::Variable(String, String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum VariableExport {
@@ -1241,7 +1241,7 @@ pub(all) enum VariableScope {
 pub struct VariableSet {
   table : Map[String, Variable]
 }
-pub fn VariableSet::new() -> Self
+pub fn VariableSet::VariableSet() -> Self
 
 pub struct VariableSetList {
   mut next : VariableSetList?

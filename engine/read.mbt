@@ -22,7 +22,7 @@ priv struct VModifiers {
 }
 
 ///|
-fn VModifiers::new() -> VModifiers {
+fn VModifiers::VModifiers() -> VModifiers {
   {
     assign_v: false,
     define_v: false,
@@ -57,7 +57,7 @@ priv struct Conditionals {
 }
 
 ///|
-fn Conditionals::new() -> Conditionals {
+fn Conditionals::Conditionals() -> Conditionals {
   { if_cmds: 0, ignoring: [], seen_else: [], }
 }
 
@@ -69,7 +69,7 @@ let default_include_directories : FixedArray[String] = [
 
 ///|
 /// Global parser state (read.c).
-let conditionals : Ref[Conditionals] = { val: Conditionals::new(), }
+let conditionals : Ref[Conditionals] = { val: Conditionals(), }
 
 ///|
 let include_directories : Ref[Array[String]] = { val: [], }
@@ -92,7 +92,7 @@ const MAX_MAKEFILE_DEPTH : Int32 = 512
 ///|
 /// Reset read.mbt globals and wire eval_buffer_hook (called by reset_globals).
 pub fn reset_read_globals() -> Unit {
-  conditionals.val = Conditionals::new()
+  conditionals.val = Conditionals()
   include_directories.val = []
   read_files.val = None
   wait_prereq_warned.val = false
@@ -105,7 +105,7 @@ pub fn reset_read_globals() -> Unit {
 /// C: install_conditionals() in read.c
 fn install_conditionals() -> Conditionals {
   let saved = conditionals.val
-  conditionals.val = Conditionals::new()
+  conditionals.val = Conditionals()
   saved
 }
 
@@ -273,7 +273,7 @@ async fn readline(ebuf : Ebuffer) -> Int64 {
 /// C: parse_var_assignment() in read.c
 /// Returns (remaining_line_after_modifiers, VModifiers).
 fn parse_var_assignment(line : String, targvar : Bool) -> (String, VModifiers) {
-  let vmod = VModifiers::new()
+  let vmod = VModifiers()
   let trimmed = next_token(line)
   if trimmed.length() == 0 {
     return (trimmed, vmod)
@@ -303,11 +303,11 @@ fn parse_var_assignment(line : String, targvar : Bool) -> (String, VModifiers) {
       p = rest
       break
     } else {
-      return (trimmed, VModifiers::new())
+      return (trimmed, VModifiers())
     }
     p = rest
     if p.length() == 0 {
-      return (trimmed, VModifiers::new())
+      return (trimmed, VModifiers())
     }
   }
   vmod.assign_v = true
@@ -763,7 +763,7 @@ async fn record_target_var(
       match tv_opt {
         None => {
           fatal(flocp, "malformed target-specific variable definition")
-          Variable::new("", "")
+          Variable("", "")
         }
         Some(tv) => tv
       }
@@ -927,8 +927,8 @@ async fn record_files(
 
   let cmds : Commands? = if has_commands {
     Some(
-      Commands::new(
-        Floc::new(flocp.filenm, cmds_started),
+      Commands(
+        Floc(flocp.filenm, cmds_started),
         commands_str,
         recipe_prefix=prefix,
       ),
@@ -945,7 +945,7 @@ async fn record_files(
     Some(raw_ds) => {
       let ds = unescape_char(raw_ds, ':'.to_int())
       if second_expansion.val && str_index_char(ds, 0, '$'.to_int()) >= 0 {
-        let d = Dep::new(name=ds)
+        let d = Dep(name=ds)
         d.need_2nd_expansion = true
         d.staticpattern = pattern is Some(_)
         Some(d)
@@ -1078,7 +1078,7 @@ async fn record_files(
     }
 
     if are_also_makes {
-      let also = Dep::new(name=f.name)
+      let also = Dep(name=f.name)
       also.file = Some(f)
       also.next = also_make
       also_make = Some(also)
@@ -1227,7 +1227,7 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
   let record_waiting_files = async fn() -> Unit {
     match filenames {
       Some(fns) => {
-        let fi = Floc::new(ebuf.floc.filenm, tgts_started)
+        let fi = Floc(ebuf.floc.filenm, tgts_started)
         record_files(
           fns,
           also_make_targets,
@@ -1456,7 +1456,7 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
       )
       let mut cur = ld_files
       while cur is Some(ns) {
-        let tmp = File::new(ns.name)
+        let tmp = File(ns.name)
         let r = load_file(Some(ebuf.floc), tmp, noerror)
         if r == 0 && !noerror {
           fatal(Some(ebuf.floc), "\{ns.name}: failed to load")
@@ -1468,7 +1468,7 @@ async fn eval_ebuffer(ebuf : Ebuffer, set_default : Bool) -> Unit {
         f.loaded = true
         f.unloaded = false
         if r != -1 {
-          let g = GoalDep::new()
+          let g = GoalDep()
           g.next = read_files.val
           g.floc = Some(ebuf.floc.copy())
           g.file = Some(f)
@@ -1732,7 +1732,7 @@ pub async fn eval_buffer(buffer : String, flocp : Floc?) -> Unit {
     None =>
       match reading_file.val {
         Some(rf) => rf.copy()
-        None => Floc::new(None, 1UL)
+        None => Floc(None, 1UL)
       }
   }
   let ebuf : Ebuffer = {
@@ -1756,7 +1756,7 @@ pub async fn eval_buffer(buffer : String, flocp : Floc?) -> Unit {
 /// C: eval_makefile() in read.c
 /// Read and evaluate a makefile by filename (searching include_directories if RM_INCLUDED).
 pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
-  let deps = GoalDep::new()
+  let deps = GoalDep()
   deps.next = read_files.val
   read_files.val = Some(deps)
 
@@ -1870,7 +1870,7 @@ pub async fn eval_makefile(filename_in : String, flags : Int32) -> GoalDep {
         pos: 0,
         line: "",
         is_file: true,
-        floc: Floc::new(Some(orig_filename), 1UL),
+        floc: Floc(Some(orig_filename), 1UL),
       }
       let _ = do_variable_definition(
         Some(ebuf.floc),
@@ -1942,7 +1942,7 @@ pub async fn read_all_makefiles(makefiles : Array[String]) -> GoalDep? {
       }
       None =>
         for cand in default_makefiles {
-          let g = GoalDep::new()
+          let g = GoalDep()
           g.file = Some(enter_file(cand))
           g.flags = RM_DONTCARE
           g.next = read_files.val

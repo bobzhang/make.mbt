@@ -107,7 +107,7 @@ fn copy_goaldep_to_dep_chain(goals : GoalDep?) -> Dep? {
   while cur is Some(g) {
     g.shuf_idx = idx
     orig.push(g)
-    let d = Dep::new()
+    let d = Dep()
     d.name = g.name
     d.file = g.file
     d.stem = g.stem
